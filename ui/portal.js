@@ -342,9 +342,9 @@
           ? `<span class="badge badge-warning">已暂停</span>`
           : c.error && !wins.length
             ? `<span class="badge badge-danger">异常</span>`
-            : c.accountStatus === "active"
+            : c.accountStatus === "active" || (!c.error && wins.length > 0)
               ? `<span class="badge badge-success">启用中</span>`
-              : `<span class="badge badge-neutral">${esc(c.accountStatus || "未知")}</span>`;
+              : `<span class="badge badge-neutral">无数据</span>`;
         return `
           <div class="hub-item">
             <div class="hub-item-head">

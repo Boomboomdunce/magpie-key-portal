@@ -15,9 +15,14 @@
     return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   }
 
+  function spendCost(bucket) {
+    if (bucket && typeof bucket === "object") return Number(bucket.cost || 0);
+    return Number(bucket || 0);
+  }
+
   function fmtUsd(v) {
-    const n = Number(v || 0);
-    if (!n) return "$0";
+    const n = spendCost(v);
+    if (!Number.isFinite(n) || n <= 0) return "$0";
     return n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`;
   }
 
@@ -260,7 +265,7 @@
     $("key-status-group").innerHTML = `<span class="badge badge-success">运行中</span> <span class="badge badge-accent">${esc(m.keyGroup || "默认")}</span>`;
     $("key-masked").textContent = m.keyMasked || m.keyId;
     const sp = m.live?.spend;
-    $("key-spend").textContent = sp ? `${fmtUsd(sp.day)} / ${fmtUsd(sp.month)}` : "—";
+    $("key-spend").textContent = sp ? `${fmtUsd(sp.today ?? sp.day)} / ${fmtUsd(sp.month)}` : "—";
     $("btn-rotate").hidden = state.pub?.allowSelfRotate === false;
     $("state-active").hidden = false;
     $("guide-card").hidden = !state.pub?.gatewayPublicUrl;

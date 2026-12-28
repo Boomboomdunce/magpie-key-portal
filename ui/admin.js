@@ -31,9 +31,14 @@
     }
   }
 
+  function spendCost(bucket) {
+    if (bucket && typeof bucket === "object") return Number(bucket.cost || 0);
+    return Number(bucket || 0);
+  }
+
   function fmtUsd(v) {
-    const n = Number(v || 0);
-    if (!n) return "$0";
+    const n = spendCost(v);
+    if (!Number.isFinite(n) || n <= 0) return "$0";
     return n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`;
   }
 
@@ -587,7 +592,7 @@
       }).join(" ");
 
       const spend = m.live?.spend
-        ? `${fmtUsd(m.live.spend.day)} / ${fmtUsd(m.live.spend.month)}`
+        ? `${fmtUsd(m.live.spend.today ?? m.live.spend.day)} / ${fmtUsd(m.live.spend.month)}`
         : "—";
 
       const isOff = m.status === "disabled" || m.status === "resigned" || m.live?.off;

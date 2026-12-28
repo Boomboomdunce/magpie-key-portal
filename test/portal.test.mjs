@@ -36,7 +36,11 @@ function startMockMagpie() {
       quotas: true,
       maxConcurrency: 4,
       off: false,
-      spend: { day: 1.25, month: 18.4, total: 42.0 },
+      spend: {
+        today: { calls: 4, tokens: 12000, cost: 1.25 },
+        month: { calls: 40, tokens: 180000, cost: 18.4 },
+        total: { calls: 90, tokens: 420000, cost: 42.0 },
+      },
     },
   ];
 
@@ -117,7 +121,11 @@ function startMockMagpie() {
           noQueue: false,
           maxSessions: 0,
           off: false,
-          spend: { day: 0, month: 0, total: 0 },
+          spend: {
+            today: { calls: 0, tokens: 0, cost: 0 },
+            month: { calls: 0, tokens: 0, cost: 0 },
+            total: { calls: 0, tokens: 0, cost: 0 },
+          },
         };
         keys.push(created);
         if (created.group) {
@@ -534,15 +542,23 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     assert.equal(syncJson.results[0].disabledKey, true);
     assert.equal(mockMagpie.keys.find((k) => k.id === aliceKeyId).off, true);
 
-    // 10. Admin binds existing Bob key -> Bob sees existing key, cannot mint duplicate
+    // 10. Admin binds existing Bob key (with Feishu open_id) -> Bob sees existing key, cannot mint duplicate
     const bindRes = await fetch(`${adminBase}/api/members/bind`, {
       method: "POST",
       headers: adminJsonHeaders,
-      body: JSON.stringify({ email: "bob@company.test", displayName: "Bob", keyId: "existing01" }),
+      body: JSON.stringify({
+        email: "bob@company.test",
+        displayName: "Bob",
+        keyId: "existing01",
+        feishuOpenId: "ou_bob",
+        feishuTenantKey: "corp_ok",
+      }),
     });
     assert.equal(bindRes.status, 200);
     const bobRow = runtime.db.getMemberByEmail("bob@company.test");
     assert.equal(bobRow.key_id, "existing01");
+    assert.equal(bobRow.feishu_open_id, "ou_bob");
+    assert.equal(bobRow.feishu_tenant_key, "corp_ok");
 
     // 11. Approval workflow test for Carol
     await fetch(`${adminBase}/api/config`, {

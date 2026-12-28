@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <!--ADMIN_META-->
-  <title>密钥门户管理后台 · Magpie Key Portal</title>
+  <title>团队管理 · Magpie Team Manager</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -14,8 +14,8 @@
     <div class="brand">
       <img src="icon.svg" alt="">
       <div>
-        <h1 class="brand-title">Magpie 密钥门户 · 管理后台</h1>
-        <p class="brand-sub" id="topbar-sub">企业邮箱验证码 &amp; 飞书 OAuth 自助发 Key 管理</p>
+        <h1 class="brand-title">Magpie 团队管理 · 管理后台</h1>
+        <p class="brand-sub" id="topbar-sub">成员密钥发放 · 远端总览 · 模型降级监控与邮件告警</p>
       </div>
     </div>
 
@@ -24,6 +24,7 @@
       <button type="button" class="tab-btn" data-tab="groups">模板分组与权限 <span class="tab-count" id="tab-count-groups">0</span></button>
       <button type="button" class="tab-btn" data-tab="members">成员台账 <span class="tab-count" id="tab-count-members">0</span></button>
       <button type="button" class="tab-btn" data-tab="channels">邮箱 SMTP 与飞书</button>
+      <button type="button" class="tab-btn" data-tab="monitor">健康监控与告警 <span class="tab-count" id="tab-count-monitor">0</span></button>
       <button type="button" class="tab-btn" data-tab="audits">审计日志</button>
     </nav>
 
@@ -631,7 +632,242 @@
       </div>
     </section>
 
-    <!-- TAB 5: AUDITS -->
+    <!-- TAB 5: HEALTH MONITOR & DEGRADATION ALERTS -->
+    <section id="tab-monitor" class="tab-panel" hidden>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">模型指纹状态</div>
+          <div class="kpi-value" id="mon-kpi-fp">—</div>
+          <div class="kpi-sub" id="mon-kpi-fp-sub">检测中…</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">定时指纹巡检</div>
+          <div class="kpi-value" id="mon-kpi-sched">—</div>
+          <div class="kpi-sub" id="mon-kpi-sched-sub">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">鹈鹕动画巡检</div>
+          <div class="kpi-value" id="mon-kpi-pelican">—</div>
+          <div class="kpi-sub" id="mon-kpi-pelican-sub">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">邮件告警与订阅</div>
+          <div class="kpi-value" id="mon-kpi-subs">—</div>
+          <div class="kpi-sub" id="mon-kpi-subs-sub">—</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Alert Policy & Admin Recipients -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">降级告警与订阅策略</h2>
+              <p class="card-desc">活跃账号模型指纹判定为疑似降级（<code>suspect</code>）或鹈鹕巡检失败时自动发信，复用已配置的 SMTP 发信通道。</p>
+            </div>
+            <label class="check-row" style="margin:0;">
+              <input type="checkbox" id="mon-enabled" checked>
+              <span><strong>启用监控告警</strong></span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="mon-admin-emails">管理员全量告警邮箱（每行一个，含活跃账号明细）</label>
+            <textarea id="mon-admin-emails" placeholder="admin@company.com"></textarea>
+            <div class="hint">管理员邮件包含具体涉及的上游活跃账号名与预测模型；员工自助订阅邮件严格按其 Key 权限过滤且不暴露上游账号。</div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="mon-poll-sec">后台检测间隔（秒）</label>
+              <input type="number" id="mon-poll-sec" min="15" max="3600" value="60">
+            </div>
+            <div class="field">
+              <label for="mon-cooldown-min">同项重复告警冷却（分钟）</label>
+              <input type="number" id="mon-cooldown-min" min="5" max="10080" value="120">
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="mon-allow-member-sub" checked>
+            <span>允许员工在统一门户页面自助开关「降级邮件订阅」并挑选关注模型</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="mon-notify-recovery" checked>
+            <span>模型从降级恢复正常（<code>match</code>）时发送恢复通知</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="mon-pelican-alerts" checked>
+            <span>鹈鹕定时巡检（Pelican Lab）失败时发送告警</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="mon-notify-error">
+            <span>指纹检测报错（网络/超时 <code>error</code>）时也发送告警（默认关闭，仅降级告警）</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="hub-redact-accounts">
+            <span>在远端总览页面对上游订阅账号名做脱敏（显示为 Account #1）</span>
+          </label>
+
+          <div class="field" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+            <label for="mon-test-to">测试降级告警邮件（留空默认发给上方第一个管理员邮箱）</label>
+            <div class="input-inline">
+              <input type="email" id="mon-test-to" placeholder="可选：输入测试收件人邮箱">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-test-alert">发送测试告警</button>
+            </div>
+            <div class="hint" id="mon-test-msg"></div>
+          </div>
+        </div>
+
+        <!-- Scheduled Automatic Fingerprint Runner -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">定时自动模型指纹巡检</h2>
+              <p class="card-desc">通过本机 <code>@magpie-community/page-fingerprint</code> 服务按周期自动触发检测；完成后自动进入降级告警判定。</p>
+            </div>
+            <span class="badge badge-neutral" id="mon-fp-svc-badge">检测中</span>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="mon-sched-enabled">
+            <span><strong>开启定时自动跑指纹</strong>（消耗目标模型少量配额，建议仅勾核心主力模型）</span>
+          </label>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="mon-fp-url">指纹插件本机地址</label>
+              <input type="url" id="mon-fp-url" placeholder="http://127.0.0.1:3488">
+            </div>
+            <div class="field">
+              <label for="mon-sched-hours">巡检周期（小时，1–168）</label>
+              <input type="number" id="mon-sched-hours" min="1" max="168" value="6">
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="mon-sched-api">调用协议</label>
+              <select id="mon-sched-api">
+                <option value="auto">自动匹配（推荐）</option>
+                <option value="responses">OpenAI Responses</option>
+                <option value="chat_completions">Chat Completions</option>
+                <option value="messages">Anthropic Messages</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="mon-sched-deadline">单批超时（秒）</label>
+              <input type="number" id="mon-sched-deadline" min="10" max="900" value="180">
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="mon-sched-per-account">
+            <span>按该供应商每个活跃账号分别检测（单批最多 24 个目标；不勾则按默认路由检测）</span>
+          </label>
+
+          <div class="field" style="margin-top:10px;">
+            <label>点击勾选定时巡检的目标模型（来自本机指纹插件目录）</label>
+            <div id="mon-fp-model-chips" class="chip-grid" style="max-height:130px;overflow-y:auto;"></div>
+          </div>
+
+          <div class="field">
+            <label for="mon-sched-models">目标模型列表（每行一个，最多 24 个）</label>
+            <textarea id="mon-sched-models" placeholder="claude/claude-opus-4-6&#10;codex/gpt-5.4"></textarea>
+            <div class="hint" id="mon-sched-runtime-hint">上次定时运行：—</div>
+          </div>
+
+          <div class="actions-bar">
+            <button type="button" class="btn btn-primary" id="btn-save-monitor">保存监控与定时配置</button>
+            <button type="button" class="btn btn-secondary" id="btn-run-fp-now">立即执行一次指纹检测</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-check-monitor-now">立即扫盘判告警</button>
+            <span class="muted-sm" id="mon-save-msg"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Fingerprint & Pelican Health -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">当前模型健康状态（活跃账号口径）</h2>
+            <p class="card-desc">仅采信当前启用账号的最新指纹结果；停用或暂停账号的历史结果不会误报降级。</p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-monitor">刷新监控状态</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>模型</th>
+                <th>指纹状态</th>
+                <th>预期 / 预测</th>
+                <th>活跃账号</th>
+                <th>最近检测时间</th>
+              </tr>
+            </thead>
+            <tbody id="mon-fp-tbody">
+              <tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Subscribed Members -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">已订阅降级提醒的成员</h2>
+              <p class="card-desc">成员可在统一门户的「降级邮件订阅」Tab 自助开关与筛选模型。</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>成员 / 邮箱</th>
+                  <th>状态</th>
+                  <th>关注范围</th>
+                  <th>通知项</th>
+                </tr>
+              </thead>
+              <tbody id="mon-subs-tbody">
+                <tr><td colspan="4" class="muted" style="text-align:center;padding:20px;">暂无成员订阅</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Recent Alert Delivery Logs -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">最近告警与定时巡检记录</h2>
+              <p class="card-desc">记录自动触发的指纹巡检与发出的降级/恢复邮件结果。</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>类型</th>
+                  <th>模型</th>
+                  <th>收件人</th>
+                  <th>结果</th>
+                </tr>
+              </thead>
+              <tbody id="mon-logs-tbody">
+                <tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">暂无告警或巡检记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: AUDITS -->
     <section id="tab-audits" class="tab-panel" hidden>
       <div class="card">
         <div class="card-head">

@@ -1,7 +1,7 @@
 {
   "name": "magpie-key-portal",
-  "version": "0.2.0",
-  "description": "Magpie page plugin & self-service portal for company email OTP and Feishu/Lark OAuth gateway key registration, synced with Magpie Key Groups.",
+  "version": "0.3.0",
+  "description": "Magpie Team Manager plugin: unified gateway key self-service (Email OTP & Feishu OAuth), Remote Hub overview, model degradation email alerts, and scheduled fingerprint checks.",
   "type": "module",
   "main": "./index.mjs",
   "license": "MIT",
@@ -41,17 +41,17 @@
     "url": "https://github.com/Boomboomdunce/magpie-key-portal/issues"
   },
   "magpie": {
-    "name": "密钥门户",
+    "name": "团队管理",
     "summary": {
-      "zh": "企业邮箱验证码（SMTP 465/587）与飞书 OAuth 自助领取 Magpie 网关 Key，支持可视化模板分组权限管理、成员台账、审批与离职同步。",
-      "en": "Self-service gateway key registration via company email OTP (SMTP 465/587) and Feishu/Lark OAuth, integrated with Magpie Key Groups and admin dashboard."
+      "zh": "团队一体化管理插件：企业邮箱与飞书 OAuth 自助发 Key（支持 1 人多 Key 与外部审批）、内置远端总览（/_hub）、模型指纹/鹈鹕降级邮件告警订阅与定时自动指纹巡检。",
+      "en": "All-in-one Magpie Team Manager: Email OTP & Feishu OAuth gateway key portal (1:N keys & external approval), built-in Remote Hub (/_hub), model degradation alert subscriptions, and scheduled fingerprint checks."
     },
     "page": {
-      "title": "Key Portal",
+      "title": "Team Manager",
       "titles": {
-        "en": "Key Portal",
-        "zh": "密钥门户",
-        "zh-TW": "金鑰入口"
+        "en": "Team Manager",
+        "zh": "团队管理",
+        "zh-TW": "團隊管理"
       },
       "file": "page/index.html",
       "icon": "page/icon.svg",
@@ -65,7 +65,9 @@
       "port": 3496,
       "portalPort": 3497,
       "portalPrefix": "/_register",
-      "gatewayUrl": "http://127.0.0.1:3425"
+      "hubPrefix": "/_hub",
+      "gatewayUrl": "http://127.0.0.1:3425",
+      "fingerprintUrl": "http://127.0.0.1:3488"
     },
     "icon": "page/icon.svg"
   },

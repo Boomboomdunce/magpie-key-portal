@@ -16,7 +16,9 @@ export default {
     const port = normalizePort(options?.port, 3496);
     const portalPort = normalizePort(options?.portalPort, 3497);
     const portalPrefix = normalizePrefix(options?.portalPrefix, "/_register");
+    const hubPrefix = normalizePrefix(options?.hubPrefix, "/_hub");
     const gatewayUrl = normalizeHttpUrl(options?.gatewayUrl) || process.env.MAGPIE_GATEWAY_URL || "http://127.0.0.1:3425";
+    const fingerprintUrl = normalizeHttpUrl(options?.fingerprintUrl) || process.env.FINGERPRINT_URL || "http://127.0.0.1:3488";
     const adminKey = typeof options?.adminKey === "string" ? options.adminKey.trim() : process.env.PORTAL_ADMIN_KEY || "";
     const configDir = resolveConfigDir(options?.configDir);
     const dataDir = join(configDir, "key-portal");
@@ -28,8 +30,11 @@ export default {
         port,
         portalPort,
         portalPrefix,
+        hubPrefix,
         gatewayUrl,
+        fingerprintUrl,
         adminKey,
+        configDir,
         dataDir,
       },
     });

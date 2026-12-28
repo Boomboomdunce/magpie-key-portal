@@ -8,6 +8,10 @@
     revealedKeyName: "",
     cooldownTimer: null,
     cooldownLeft: 0,
+    activePortalTab: "keys",
+    hubOverview: null,
+    subscription: null,
+    selectedSubModels: new Set(),
   };
 
   const $ = (id) => document.getElementById(id);
@@ -63,6 +67,7 @@
 
   function confirmModal(title, message, confirmLabel = "确认", danger = false) {
     return new Promise((resolve) => {
+      $("modal-card")?.classList.remove("modal-wide");
       $("modal-title").textContent = title;
       $("modal-body").innerHTML = `<p style="margin:0;">${esc(message)}</p>`;
       const act = $("modal-actions");
@@ -80,6 +85,336 @@
       act.append(cancel, ok);
       $("modal-backdrop").hidden = false;
     });
+  }
+
+  function fmtTimeShort(val) {
+    if (!val) return "—";
+    const ms = typeof val === "number" ? val : Date.parse(val);
+    if (!Number.isFinite(ms) || ms <= 0) return "—";
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function buildPelicanSrcDoc(kind, code) {
+    if (kind === "svg") {
+      return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;background:#0d1117;overflow:hidden;}svg{max-width:100%;max-height:100%;}</style></head><body>${code}</body></html>`;
+    }
+    return code;
+  }
+
+  function openPelicanModal(pelItem, initialVersionId = "") {
+    const versions = pelItem.versions || [];
+    let curIdx = Math.max(0, versions.findIndex((v) => v.id === initialVersionId));
+    $("modal-card")?.classList.add("modal-wide");
+    $("modal-title").textContent = `鹈鹕动画预览：${pelItem.model?.name || pelItem.model?.id}`;
+    $("modal-body").innerHTML = `
+      <div class="muted-xs" id="pel-modal-meta" style="margin-bottom:8px;">加载动画中…</div>
+      <div class="pelican-frame-wrap">
+        <iframe id="pel-modal-iframe" class="pelican-frame" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+      </div>
+    `;
+
+    const act = $("modal-actions");
+    act.innerHTML = "";
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "btn btn-secondary btn-sm";
+    prevBtn.textContent = "◀ 更早一版";
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "btn btn-secondary btn-sm";
+    nextBtn.textContent = "更新一版 ▶";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-primary btn-sm";
+    closeBtn.textContent = "关闭";
+    closeBtn.addEventListener("click", () => {
+      $("modal-backdrop").hidden = true;
+      $("modal-body").innerHTML = "";
+      $("modal-card")?.classList.remove("modal-wide");
+    });
+
+    const loadVer = async () => {
+      const v = versions[curIdx];
+      const vid = v ? v.id : "latest";
+      prevBtn.disabled = curIdx >= versions.length - 1;
+      nextBtn.disabled = curIdx <= 0;
+      prevBtn.hidden = versions.length <= 1;
+      nextBtn.hidden = versions.length <= 1;
+      $("pel-modal-meta").textContent = "正在加载作品…";
+      try {
+        const qs = `model=${encodeURIComponent(pelItem.model.id)}&version=${encodeURIComponent(vid)}`;
+        const art = await api("GET", `api/hub/pelican-artwork?${qs}`);
+        const html = buildPelicanSrcDoc(art.kind, art.code);
+        const bytes = new TextEncoder().encode(html);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        $("pel-modal-iframe").src = `data:text/html;charset=utf-8;base64,${btoa(bin)}`;
+        const verTag = versions.length ? `版本 ${curIdx + 1}/${versions.length}` : "最新版";
+        $("pel-modal-meta").textContent = [verTag, art.title || "", fmtTimeShort(art.savedAt || art.checkedAt)].filter(Boolean).join(" · ");
+      } catch (err) {
+        $("pel-modal-meta").textContent = `加载失败：${err.message}`;
+      }
+    };
+
+    prevBtn.addEventListener("click", () => { if (curIdx < versions.length - 1) { curIdx++; loadVer(); } });
+    nextBtn.addEventListener("click", () => { if (curIdx > 0) { curIdx--; loadVer(); } });
+    act.append(prevBtn, nextBtn, closeBtn);
+    $("modal-backdrop").hidden = false;
+    loadVer();
+  }
+
+  function switchPortalTab(tab) {
+    state.activePortalTab = tab;
+    document.querySelectorAll("[data-ptab]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.ptab === tab);
+    });
+    $("ppanel-keys").hidden = tab !== "keys";
+    $("ppanel-overview").hidden = tab !== "overview";
+    $("ppanel-alerts").hidden = tab !== "alerts";
+    $("portal-wrap")?.classList.toggle("wide", tab === "overview");
+    if (tab === "overview") loadMemberHubOverview();
+    if (tab === "alerts") loadMemberSubscription();
+  }
+
+  async function loadMemberHubOverview(force = false) {
+    if (!force && state.hubOverview) {
+      renderMemberHubOverview(state.hubOverview);
+      return;
+    }
+    try {
+      const data = await api("GET", "api/hub/overview");
+      state.hubOverview = data;
+      renderMemberHubOverview(data);
+    } catch (err) {
+      $("hub-fp-list").innerHTML = `<div class="muted-sm" style="color:var(--danger);">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderMemberHubOverview(d) {
+    const models = d.models || [];
+    const fps = d.quality?.fingerprints || [];
+    const pels = d.quality?.pelicans || [];
+    const cards = d.quotas?.cards || [];
+    const suspectCnt = fps.filter((f) => f.verdict === "suspect").length;
+
+    $("hub-kpi-models").textContent = String(models.length);
+    $("hub-kpi-fp").textContent = suspectCnt > 0 ? `${suspectCnt} 疑似降级` : `${fps.length} 正常`;
+    $("hub-kpi-fp").style.color = suspectCnt > 0 ? "var(--danger)" : "var(--success)";
+    $("hub-kpi-pelican").textContent = String(pels.length);
+    $("hub-kpi-quotas").textContent = d.quotas?.allowed ? `${cards.length} 张` : "未开放";
+
+    const fpBadge = $("ptab-fp-badge");
+    if (fpBadge) {
+      fpBadge.textContent = String(suspectCnt);
+      fpBadge.hidden = suspectCnt === 0;
+      fpBadge.className = "tab-count warn";
+    }
+
+    // Fingerprints
+    const fpWrap = $("hub-fp-list");
+    if (!fps.length) {
+      fpWrap.innerHTML = `<div class="muted-sm">当前可用模型暂无指纹检测记录。</div>`;
+    } else {
+      fpWrap.innerHTML = fps.map((f) => {
+        const l = f.latest || {};
+        const badge = f.verdict === "match"
+          ? `<span class="badge badge-success">正常</span>`
+          : f.verdict === "suspect"
+            ? `<span class="badge badge-danger">疑似降级</span>`
+            : f.verdict === "error"
+              ? `<span class="badge badge-warning">异常</span>`
+              : `<span class="badge badge-neutral">不确定</span>`;
+        const prob = typeof l.probability === "number" ? ` (${(l.probability * 100).toFixed(1)}%)` : "";
+        return `
+          <div class="hub-item">
+            <div class="hub-item-head">
+              <strong class="mono" style="font-size:12.5px;">${esc(f.model)}</strong>
+              ${badge}
+            </div>
+            <div class="muted-xs mono">
+              ${l.prediction ? `预测：${esc(l.prediction)}${esc(prob)}` : esc(l.error || "无预测结果")}
+            </div>
+            <div class="muted-xs">最近检测：${fmtTimeShort(l.checkedAt)} · 历史 ${f.totalRuns || 0} 次</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // Pelicans
+    const pelWrap = $("hub-pelican-list");
+    if (!pels.length) {
+      pelWrap.innerHTML = `<div class="muted-sm">当前可用模型暂无鹈鹕动画实测记录。</div>`;
+    } else {
+      pelWrap.innerHTML = "";
+      for (const p of pels) {
+        const card = document.createElement("div");
+        card.className = "hub-item";
+        const ok = p.status === "completed";
+        card.innerHTML = `
+          <div class="hub-item-head">
+            <strong class="mono" style="font-size:12.5px;">${esc(p.model?.id || "")}</strong>
+            <span class="badge ${ok ? "badge-success" : "badge-warning"}">${esc(ok ? "正常" : (p.status || "未知"))}</span>
+          </div>
+          <div class="muted-xs">${esc(p.artworkTitle || p.error || "暂无作品标题")}</div>
+          <div class="hub-item-head" style="margin-top:4px;">
+            <span class="muted-xs">${fmtTimeShort(p.checkedAt)} · ${(p.versions || []).length} 个存档</span>
+            ${p.hasArtwork ? `<button type="button" class="btn btn-secondary btn-xs" data-play-pel="1">预览动画</button>` : ""}
+          </div>
+        `;
+        card.querySelector("[data-play-pel]")?.addEventListener("click", () => openPelicanModal(p));
+        pelWrap.appendChild(card);
+      }
+    }
+
+    // Quotas
+    const qWrap = $("hub-quotas-list");
+    if (!d.quotas?.allowed) {
+      qWrap.innerHTML = `<div class="muted-sm">您的 Key 未开启额度查询权限。</div>`;
+    } else if (!cards.length) {
+      qWrap.innerHTML = `<div class="muted-sm">当前无可用供应商缓存额度数据。</div>`;
+    } else {
+      qWrap.innerHTML = cards.map((c) => {
+        const wins = (c.windows || []).slice(0, 2);
+        const bars = wins.map((w) => {
+          const pct = Math.max(0, Math.min(100, Math.round(Number(w.remaining ?? w.percent ?? 0))));
+          const cls = pct <= 15 ? "danger" : pct <= 35 ? "warn" : "";
+          return `
+            <div style="margin-top:4px;">
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+                <span>${esc(w.label || w.name || "窗口")}</span>
+                <strong class="mono">${pct}%</strong>
+              </div>
+              <div class="quota-bar-track"><div class="quota-bar-fill ${cls}" style="width:${pct}%"></div></div>
+            </div>
+          `;
+        }).join("");
+        const stBadge = c.accountStatus === "active"
+          ? `<span class="badge badge-success">启用中</span>`
+          : `<span class="badge badge-neutral">${esc(c.accountStatus || "暂停")}</span>`;
+        return `
+          <div class="hub-item">
+            <div class="hub-item-head">
+              <strong>${esc(c.name || c.provider)}</strong>
+              ${stBadge}
+            </div>
+            ${c.plan ? `<div class="muted-xs">${esc(c.plan)}${c.user ? ` · ${esc(c.user)}` : ""}</div>` : ""}
+            ${bars || `<div class="muted-xs">${esc(c.error || "无窗口数据")}</div>`}
+          </div>
+        `;
+      }).join("");
+    }
+
+    renderHubModelsList();
+    renderSubModelChips();
+  }
+
+  function renderHubModelsList() {
+    const wrap = $("hub-models-list");
+    if (!wrap) return;
+    const models = state.hubOverview?.models || [];
+    const q = ($("hub-model-search")?.value || "").trim().toLowerCase();
+    const filtered = q
+      ? models.filter((m) => `${m.id} ${m.displayName} ${m.providerName}`.toLowerCase().includes(q))
+      : models;
+    if (!filtered.length) {
+      wrap.innerHTML = `<div class="muted-sm">无匹配可用模型</div>`;
+      return;
+    }
+    wrap.innerHTML = "";
+    for (const m of filtered) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "model-row-btn";
+      const restr = m.restriction?.allowedAgents?.length
+        ? `<span class="badge badge-warning">仅 ${esc(m.restriction.allowedAgents.join("/"))}</span>`
+        : "";
+      btn.innerHTML = `
+        <div style="min-width:0;">
+          <div class="mono" style="font-weight:600;word-break:break-all;">${esc(m.id)}</div>
+          <div class="muted-xs">${esc(m.providerName || m.provider)}${m.contextLength ? ` · ${Math.round(m.contextLength / 1000)}k` : ""}</div>
+        </div>
+        ${restr}
+      `;
+      btn.addEventListener("click", () => copyText(m.id));
+      wrap.appendChild(btn);
+    }
+  }
+
+  function renderSubModelChips() {
+    const wrap = $("sub-model-chips");
+    if (!wrap) return;
+    const models = state.hubOverview?.models || [];
+    if (!models.length) {
+      wrap.innerHTML = `<span class="muted-xs">暂无可选模型</span>`;
+      return;
+    }
+    wrap.innerHTML = "";
+    for (const m of models) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      const on = state.selectedSubModels.has(m.id);
+      chip.className = `chip${on ? " active" : ""}`;
+      chip.textContent = m.id;
+      chip.addEventListener("click", () => {
+        if (state.selectedSubModels.has(m.id)) state.selectedSubModels.delete(m.id);
+        else state.selectedSubModels.add(m.id);
+        renderSubModelChips();
+      });
+      wrap.appendChild(chip);
+    }
+  }
+
+  async function loadMemberSubscription() {
+    try {
+      const [sub] = await Promise.all([
+        api("GET", "api/subscriptions"),
+        state.hubOverview ? Promise.resolve() : loadMemberHubOverview().catch(() => {}),
+      ]);
+      state.subscription = sub;
+      renderMemberSubscription(sub);
+    } catch (err) {
+      $("sub-save-msg").textContent = err.message;
+    }
+  }
+
+  function renderMemberSubscription(sub) {
+    $("sub-email-box").textContent = sub.email || "当前账号未绑定邮箱";
+    $("sub-enabled").checked = Boolean(sub.enabled);
+    $("sub-notify-fp").checked = sub.notifyFingerprint !== false;
+    $("sub-notify-pelican").checked = Boolean(sub.notifyPelican);
+    $("sub-notify-recovery").checked = sub.notifyRecovery !== false;
+
+    const custom = Array.isArray(sub.models) && sub.models.length > 0;
+    $("sub-scope-all").checked = !custom;
+    $("sub-scope-custom").checked = custom;
+    $("sub-custom-models-wrap").hidden = !custom;
+    state.selectedSubModels = new Set(sub.models || []);
+    renderSubModelChips();
+
+    const badge = $("sub-status-badge");
+    badge.textContent = sub.enabled ? "已开启订阅" : "未订阅";
+    badge.className = `badge ${sub.enabled ? "badge-success" : "badge-neutral"}`;
+    if ($("ptab-sub-badge")) $("ptab-sub-badge").hidden = !sub.enabled;
+
+    const unavail = $("sub-unavail-banner");
+    if (!sub.allowMemberSubscribe) {
+      unavail.textContent = "管理员当前未开启成员自助订阅功能。";
+      unavail.hidden = false;
+      $("btn-save-sub").disabled = true;
+    } else if (!sub.emailReady) {
+      unavail.textContent = "管理员尚未完成 SMTP 发信配置，暂存偏好后待配置完成即自动生效。";
+      unavail.hidden = false;
+      $("btn-save-sub").disabled = false;
+    } else if (!sub.email) {
+      unavail.textContent = "当前账号未关联邮箱，无法发送邮件提醒。";
+      unavail.hidden = false;
+      $("btn-save-sub").disabled = true;
+    } else {
+      unavail.hidden = true;
+      $("btn-save-sub").disabled = false;
+    }
   }
 
   async function api(method, path, body) {
@@ -221,7 +556,11 @@
     $("btn-logout").hidden = !loggedIn;
     $("view-login").hidden = loggedIn;
     $("view-dashboard").hidden = !loggedIn;
-    if (!loggedIn) return;
+    $("portal-hero").hidden = loggedIn;
+    if (!loggedIn) {
+      $("portal-wrap")?.classList.remove("wide");
+      return;
+    }
 
     const u = sess.user;
     const m = sess.member;
@@ -254,6 +593,11 @@
     $("state-blocked").hidden = true;
     $("state-active").hidden = true;
     $("guide-card").hidden = true;
+    $("portal-tabs").hidden = true;
+    $("ppanel-keys").hidden = false;
+    $("ppanel-overview").hidden = true;
+    $("ppanel-alerts").hidden = true;
+    $("portal-wrap")?.classList.remove("wide");
 
     const st = m?.status || "unclaimed";
     if (st === "disabled" || st === "resigned" || st === "rejected") {
@@ -354,6 +698,11 @@
 
     $("state-active").hidden = false;
     $("guide-card").hidden = !state.pub?.gatewayPublicUrl;
+    const showTabs = Boolean(state.pub?.hubEnabled || state.pub?.allowMemberSubscribe);
+    $("portal-tabs").hidden = !showTabs;
+    if ($("ptab-btn-overview")) $("ptab-btn-overview").hidden = !state.pub?.hubEnabled;
+    if ($("ptab-btn-alerts")) $("ptab-btn-alerts").hidden = !state.pub?.allowMemberSubscribe;
+    switchPortalTab(state.activePortalTab || "keys");
   }
 
   async function handleRotateKey(k) {
@@ -527,6 +876,41 @@
     $("btn-refresh-status").addEventListener("click", refreshSession);
     $("btn-refresh-active").addEventListener("click", refreshSession);
 
+    document.querySelectorAll("[data-ptab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchPortalTab(btn.dataset.ptab));
+    });
+    $("btn-refresh-hub")?.addEventListener("click", () => loadMemberHubOverview(true));
+    $("hub-model-search")?.addEventListener("input", () => renderHubModelsList());
+
+    $("sub-scope-all")?.addEventListener("change", () => {
+      $("sub-custom-models-wrap").hidden = true;
+    });
+    $("sub-scope-custom")?.addEventListener("change", () => {
+      $("sub-custom-models-wrap").hidden = false;
+      if (!state.hubOverview) loadMemberHubOverview();
+    });
+    $("btn-save-sub")?.addEventListener("click", async () => {
+      const msg = $("sub-save-msg");
+      msg.textContent = "保存中…";
+      try {
+        const models = $("sub-scope-custom").checked ? [...state.selectedSubModels] : [];
+        const sub = await api("POST", "api/subscriptions", {
+          enabled: $("sub-enabled").checked,
+          models,
+          notifyFingerprint: $("sub-notify-fp").checked,
+          notifyPelican: $("sub-notify-pelican").checked,
+          notifyRecovery: $("sub-notify-recovery").checked,
+        });
+        state.subscription = sub;
+        renderMemberSubscription(sub);
+        msg.textContent = "订阅设置已保存";
+        showToast(sub.enabled ? "已开启模型降级邮件提醒" : "已关闭降级邮件提醒");
+      } catch (err) {
+        msg.textContent = `保存失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
     $("btn-logout").addEventListener("click", async () => {
       try {
         await api("POST", "api/logout", {});
@@ -534,6 +918,9 @@
       state.session = { authenticated: false };
       state.revealedSecret = "";
       state.revealedKeyName = "";
+      state.hubOverview = null;
+      state.subscription = null;
+      state.activePortalTab = "keys";
       renderSession();
     });
   }

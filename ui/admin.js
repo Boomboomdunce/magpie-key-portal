@@ -9,8 +9,10 @@
     modelsCatalog: null,
     members: [],
     audits: [],
+    monitor: null,
     selectedModels: new Set(),
     selectedAccounts: new Set(),
+    selectedSchedModels: new Set(),
     activeTab: "overview",
   };
 
@@ -177,6 +179,7 @@
     });
     if (tab === "groups") loadGroupsAndModels();
     else if (tab === "members") loadMembers();
+    else if (tab === "monitor") loadMonitorStatus();
     else if (tab === "audits") loadAudits();
   }
 
@@ -231,6 +234,12 @@
     $("tab-count-groups").textContent = String(st.groupCount);
     $("tab-count-members").textContent = String(st.members.total);
     $("tab-count-members").className = st.members.pendingApproval > 0 ? "tab-count warn" : "tab-count";
+    const monSt = st.monitor || {};
+    const monBad = Number(monSt.suspectCount || 0) + Number(monSt.pelicanFailedCount || 0);
+    if ($("tab-count-monitor")) {
+      $("tab-count-monitor").textContent = String(monBad);
+      $("tab-count-monitor").className = monBad > 0 ? "tab-count warn" : "tab-count";
+    }
 
     // Global warning banner
     const warns = [];
@@ -297,6 +306,30 @@
     $("cfg-feishu-scopes").value = c.feishu.oauthScopes || "";
     $("cfg-feishu-req-email").checked = c.feishu.requireEmailDomain !== false;
     $("cfg-feishu-auto-disable").checked = Boolean(c.feishu.autoDisableOnResign);
+
+    // Fill monitor & hub form from overview config
+    const mon = c.monitor || {};
+    const sched = mon.schedule || {};
+    if ($("mon-enabled")) {
+      $("mon-enabled").checked = mon.enabled !== false;
+      $("mon-admin-emails").value = (mon.adminEmails || []).join("\n");
+      $("mon-poll-sec").value = String(mon.pollIntervalSec || 60);
+      $("mon-cooldown-min").value = String(mon.alertCooldownMin || 120);
+      $("mon-allow-member-sub").checked = mon.allowMemberSubscribe !== false;
+      $("mon-notify-recovery").checked = mon.notifyOnRecovery !== false;
+      $("mon-pelican-alerts").checked = mon.pelicanAlertsEnabled !== false;
+      $("mon-notify-error").checked = Boolean(mon.notifyOnError);
+      $("hub-redact-accounts").checked = Boolean(c.hub?.redactAccounts);
+
+      $("mon-sched-enabled").checked = Boolean(sched.enabled);
+      $("mon-fp-url").value = mon.fingerprintUrl || "http://127.0.0.1:3488";
+      $("mon-sched-hours").value = String(sched.intervalHours || 6);
+      $("mon-sched-api").value = sched.api || "auto";
+      $("mon-sched-deadline").value = String(sched.deadlineSeconds || 180);
+      $("mon-sched-per-account").checked = Boolean(sched.perAccount);
+      state.selectedSchedModels = new Set(sched.models || []);
+      $("mon-sched-models").value = [...state.selectedSchedModels].join("\n");
+    }
   }
 
   // --- Template Groups & Models ---
@@ -973,6 +1006,156 @@
     }
   }
 
+  // --- Health Monitor & Degradation Alerts ---
+  async function loadMonitorStatus() {
+    try {
+      const data = await api("GET", "api/monitor/status");
+      state.monitor = data;
+      renderMonitorStatus(data);
+    } catch (err) {
+      showToast(`读取监控状态失败：${err.message}`);
+    }
+  }
+
+  function renderSchedModelChips() {
+    const wrap = $("mon-fp-model-chips");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    const models = state.monitor?.fingerprintService?.models || [];
+    if (!models.length) {
+      wrap.innerHTML = `<span class="muted-xs">指纹插件未连通或暂无可选模型，可在下方文本框手动输入模型 ID。</span>`;
+      return;
+    }
+    for (const m of models) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      const on = state.selectedSchedModels.has(m.id);
+      chip.className = `chip${on ? " active" : ""}`;
+      chip.textContent = m.id;
+      chip.addEventListener("click", () => {
+        if (state.selectedSchedModels.has(m.id)) state.selectedSchedModels.delete(m.id);
+        else state.selectedSchedModels.add(m.id);
+        $("mon-sched-models").value = [...state.selectedSchedModels].join("\n");
+        renderSchedModelChips();
+      });
+      wrap.appendChild(chip);
+    }
+  }
+
+  function fpVerdictBadge(v) {
+    if (v === "match") return `<span class="badge badge-success">正常 (match)</span>`;
+    if (v === "suspect") return `<span class="badge badge-danger">疑似降级 (suspect)</span>`;
+    if (v === "error") return `<span class="badge badge-warning">检测异常</span>`;
+    return `<span class="badge badge-neutral">不确定</span>`;
+  }
+
+  function renderMonitorStatus(d) {
+    const fpList = d.fingerprints || [];
+    const pelList = d.pelicans || [];
+    const suspect = Number(d.suspectCount || 0);
+    $("mon-kpi-fp").textContent = suspect > 0 ? `${suspect} 个疑似降级` : `${fpList.length} 个模型正常`;
+    $("mon-kpi-fp").style.color = suspect > 0 ? "var(--danger)" : "var(--success)";
+    $("mon-kpi-fp-sub").textContent = `已记录 ${fpList.length} 个指纹模型 · 活跃账号口径`;
+
+    const rt = d.scheduleRuntime || {};
+    $("mon-kpi-sched").textContent = rt.enabled ? "已开启" : "未开启";
+    $("mon-kpi-sched").style.color = rt.enabled ? "var(--accent)" : "var(--muted)";
+    $("mon-kpi-sched-sub").textContent = rt.enabled
+      ? `下次运行：${fmtTime(rt.nextRunAt)}`
+      : (rt.lastRunAt ? `上次运行：${fmtTime(rt.lastRunAt)}` : "可点击右侧立即执行一次");
+
+    const pelBad = Number(d.pelicanFailedCount || 0);
+    $("mon-kpi-pelican").textContent = pelBad > 0 ? `${pelBad} 个异常` : `${pelList.length} 个正常`;
+    $("mon-kpi-pelican").style.color = pelBad > 0 ? "var(--warning)" : "var(--success)";
+    $("mon-kpi-pelican-sub").textContent = pelList[0]?.schedule?.enabled
+      ? `定时巡检已开 · 下次 ${fmtTime(pelList[0].schedule.nextRunAt)}`
+      : "读取 Pelican Lab 存档状态";
+
+    const adminCnt = (state.overview?.config?.monitor?.adminEmails || []).length;
+    $("mon-kpi-subs").textContent = `${adminCnt} 管 · ${d.enabledSubscribers || 0} 成员`;
+    $("mon-kpi-subs-sub").textContent = d.smtpReady ? "SMTP 发信通道就绪" : "请先在「邮箱 SMTP 与飞书」配置 SMTP";
+
+    const svc = d.fingerprintService || {};
+    const badge = $("mon-fp-svc-badge");
+    badge.textContent = svc.reachable ? `已连通 (${(svc.models || []).length} 模型)` : "未连通";
+    badge.className = `badge ${svc.reachable ? "badge-success" : "badge-warning"}`;
+
+    $("mon-sched-runtime-hint").textContent = [
+      `上次运行：${fmtTime(rt.lastRunAt)}`,
+      rt.lastJobId ? `批次 ${rt.lastJobId.slice(0, 8)}` : "",
+      rt.lastError ? `最近错误：${rt.lastError}` : "",
+    ].filter(Boolean).join(" · ");
+
+    renderSchedModelChips();
+
+    // Fingerprint health table
+    const fpBody = $("mon-fp-tbody");
+    if (!fpList.length) {
+      fpBody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">暂无模型指纹历史记录</td></tr>`;
+    } else {
+      fpBody.innerHTML = fpList.map((f) => {
+        const latest = f.latest || {};
+        const prob = typeof latest.probability === "number" ? ` (${(latest.probability * 100).toFixed(1)}%)` : "";
+        const predHtml = latest.prediction
+          ? `<span class="mono">${esc(latest.expected || "—")} → <strong>${esc(latest.prediction)}</strong>${esc(prob)}</span>`
+          : `<span class="muted-xs">${esc(latest.error || "—")}</span>`;
+        const accHtml = (f.activeAccounts || []).length
+          ? f.activeAccounts.map((a) => `<span class="badge ${a.verdict === "suspect" ? "badge-danger" : "badge-neutral"}">${esc(a.account || "默认")}</span>`).join(" ")
+          : `<span class="muted-xs">${esc(latest.account || "默认路由")}</span>`;
+        return `
+          <tr>
+            <td class="mono"><strong>${esc(f.model)}</strong></td>
+            <td>${fpVerdictBadge(f.verdict)}</td>
+            <td>${predHtml}</td>
+            <td>${accHtml}</td>
+            <td class="mono muted-xs">${fmtTime(Date.parse(latest.checkedAt || "") || 0)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // Subscribers table
+    const subs = d.subscribers || [];
+    const subsBody = $("mon-subs-tbody");
+    if (!subs.length) {
+      subsBody.innerHTML = `<tr><td colspan="4" class="muted" style="text-align:center;padding:20px;">暂无成员订阅记录</td></tr>`;
+    } else {
+      subsBody.innerHTML = subs.map((s) => {
+        const scope = s.models?.length ? `${s.models.length} 个指定模型` : "全部有权模型";
+        const flags = [
+          s.notifyFingerprint ? "指纹" : "",
+          s.notifyPelican ? "鹈鹕" : "",
+          s.notifyRecovery ? "恢复" : "",
+        ].filter(Boolean).join(" / ") || "—";
+        return `
+          <tr>
+            <td><div><strong>${esc(s.displayName || "—")}</strong></div><div class="muted-xs mono">${esc(s.email)}</div></td>
+            <td>${s.enabled ? `<span class="badge badge-success">已订阅</span>` : `<span class="badge badge-neutral">已关闭</span>`}</td>
+            <td class="muted-xs">${esc(scope)}</td>
+            <td class="muted-xs">${esc(flags)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // Recent alert & schedule logs
+    const logs = d.recentAlerts || [];
+    const logsBody = $("mon-logs-tbody");
+    if (!logs.length) {
+      logsBody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">暂无告警或定时巡检记录</td></tr>`;
+    } else {
+      logsBody.innerHTML = logs.map((l) => `
+        <tr>
+          <td class="mono muted-xs">${fmtTime(l.created_at)}</td>
+          <td><span class="badge ${l.event_type === "degraded" ? "badge-danger" : l.event_type === "recovered" ? "badge-success" : "badge-neutral"}">${esc(l.source)}:${esc(l.event_type)}</span></td>
+          <td class="mono muted-xs">${esc(l.model_id || "—")}</td>
+          <td class="mono muted-xs">${esc(l.recipient || l.recipient_role || "—")}</td>
+          <td>${l.ok ? `<span class="badge badge-success">成功</span>` : `<span class="badge badge-danger" title="${esc(l.detail)}">失败</span>`}</td>
+        </tr>
+      `).join("");
+    }
+  }
+
   // --- Audits ---
   async function loadAudits() {
     try {
@@ -1012,6 +1195,7 @@
       loadOverview();
       if (state.activeTab === "groups") loadGroupsAndModels();
       if (state.activeTab === "members") loadMembers();
+      if (state.activeTab === "monitor") loadMonitorStatus();
       if (state.activeTab === "audits") loadAudits();
     });
 
@@ -1291,6 +1475,101 @@
         await loadOverview();
       } catch (err) {
         msg.textContent = `保存失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    // Monitor & Alerts tab events
+    $("btn-reload-monitor")?.addEventListener("click", () => loadMonitorStatus());
+    $("mon-sched-models")?.addEventListener("input", () => {
+      state.selectedSchedModels = new Set(parseLines($("mon-sched-models").value));
+      renderSchedModelChips();
+    });
+
+    $("btn-save-monitor")?.addEventListener("click", async () => {
+      const msg = $("mon-save-msg");
+      msg.textContent = "保存中…";
+      try {
+        await api("POST", "api/config", {
+          hub: {
+            redactAccounts: $("hub-redact-accounts").checked,
+          },
+          monitor: {
+            enabled: $("mon-enabled").checked,
+            adminEmails: parseLines($("mon-admin-emails").value),
+            pollIntervalSec: Number($("mon-poll-sec").value || 60),
+            alertCooldownMin: Number($("mon-cooldown-min").value || 120),
+            allowMemberSubscribe: $("mon-allow-member-sub").checked,
+            notifyOnRecovery: $("mon-notify-recovery").checked,
+            pelicanAlertsEnabled: $("mon-pelican-alerts").checked,
+            notifyOnError: $("mon-notify-error").checked,
+            fingerprintUrl: $("mon-fp-url").value.trim(),
+            schedule: {
+              enabled: $("mon-sched-enabled").checked,
+              intervalHours: Number($("mon-sched-hours").value || 6),
+              models: parseLines($("mon-sched-models").value),
+              perAccount: $("mon-sched-per-account").checked,
+              api: $("mon-sched-api").value,
+              deadlineSeconds: Number($("mon-sched-deadline").value || 180),
+            },
+          },
+        });
+        msg.textContent = "监控与定时配置已保存";
+        showToast("监控与告警配置已保存");
+        await Promise.all([loadOverview(), loadMonitorStatus()]);
+      } catch (err) {
+        msg.textContent = `保存失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-test-alert")?.addEventListener("click", async () => {
+      const msg = $("mon-test-msg");
+      const to = $("mon-test-to").value.trim();
+      msg.textContent = "正在发送测试告警邮件…";
+      try {
+        const r = await api("POST", "api/monitor/test-alert", { to });
+        msg.textContent = `测试告警邮件已发送至 ${r.to}`;
+        showToast("测试告警邮件发送成功");
+        await loadMonitorStatus();
+      } catch (err) {
+        msg.textContent = `发送失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-run-fp-now")?.addEventListener("click", async () => {
+      const models = parseLines($("mon-sched-models").value);
+      if (!models.length) {
+        showToast("请先勾选或填写至少一个目标模型");
+        return;
+      }
+      const perAccount = $("mon-sched-per-account").checked;
+      const ok = await confirmModal(
+        "立即执行模型指纹检测",
+        `将立即向本机指纹插件提交 ${models.length} 个模型${perAccount ? "（按活跃账号展开）" : ""}的检测任务，会消耗少量对应模型额度。确认继续？`,
+        "立即检测",
+      );
+      if (!ok) return;
+      const msg = $("mon-save-msg");
+      msg.textContent = "正在提交指纹批次…";
+      try {
+        const r = await api("POST", "api/monitor/fingerprint/run", { models, perAccount });
+        msg.textContent = `已提交指纹批次 ${String(r.jobId || "").slice(0, 8)}（共 ${r.targets?.length || 0} 个目标）`;
+        showToast("已触发模型指纹检测任务");
+        await loadMonitorStatus();
+      } catch (err) {
+        msg.textContent = `触发失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-check-monitor-now")?.addEventListener("click", async () => {
+      try {
+        const r = await api("POST", "api/monitor/check-now", {});
+        showToast(`扫盘完成：发现 ${r.events?.length || 0} 条状态变化，发送 ${r.sent || 0} 封告警邮件`);
+        await Promise.all([loadOverview(), loadMonitorStatus()]);
+      } catch (err) {
         showToast(err.message);
       }
     });

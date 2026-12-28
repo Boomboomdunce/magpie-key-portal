@@ -26,8 +26,8 @@
     </header>
 
     <main class="portal-main">
-      <div class="portal-wrap">
-        <div class="portal-hero">
+      <div class="portal-wrap" id="portal-wrap">
+        <div class="portal-hero" id="portal-hero">
           <img src="icon.svg" alt="">
           <h1 id="hero-title">Magpie 团队密钥门户</h1>
           <p id="hero-sub">使用公司邮箱或飞书验证身份，自助领取与重置个人网关 Key</p>
@@ -74,6 +74,19 @@
 
         <!-- VIEW 2: AUTHENTICATED DASHBOARD -->
         <section id="view-dashboard" hidden>
+          <!-- Unified Portal Tab Bar (shown when member has active keys) -->
+          <nav class="portal-tabs" id="portal-tabs" aria-label="功能切换" hidden>
+            <button type="button" class="tab-btn active" data-ptab="keys">我的网关 Key</button>
+            <button type="button" class="tab-btn" data-ptab="overview" id="ptab-btn-overview">
+              模型与健康总览 <span class="tab-count" id="ptab-fp-badge" hidden>0</span>
+            </button>
+            <button type="button" class="tab-btn" data-ptab="alerts" id="ptab-btn-alerts">
+              降级邮件订阅 <span class="tab-count" id="ptab-sub-badge" hidden>已开</span>
+            </button>
+          </nav>
+
+          <!-- PANEL 1: MY KEYS -->
+          <div id="ppanel-keys">
           <div class="card">
             <div class="card-head" style="margin-bottom:10px;">
               <div>
@@ -185,17 +198,154 @@
             </div>
 
             <div id="guide-hub-row" class="actions-bar" hidden>
-              <a id="guide-hub-btn" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener">打开 Remote Hub 查看可用模型与实时额度 →</a>
+              <a id="guide-hub-btn" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener">打开独立版远端总览（/_hub） →</a>
             </div>
           </div>
+          </div><!-- /ppanel-keys -->
+
+          <!-- PANEL 2: UNIFIED MODELS, QUOTAS & HEALTH OVERVIEW -->
+          <div id="ppanel-overview" hidden>
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <div class="kpi-label">可用模型</div>
+                <div class="kpi-value" id="hub-kpi-models">—</div>
+                <div class="kpi-sub" id="hub-kpi-models-sub">按您名下 Key 权限实时裁剪</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">模型指纹状态</div>
+                <div class="kpi-value" id="hub-kpi-fp">—</div>
+                <div class="kpi-sub" id="hub-kpi-fp-sub">统计特征防降级检测</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">鹈鹕动画巡检</div>
+                <div class="kpi-value" id="hub-kpi-pelican">—</div>
+                <div class="kpi-sub" id="hub-kpi-pelican-sub">Pelican Lab 定时实测</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">订阅池额度</div>
+                <div class="kpi-value" id="hub-kpi-quotas">—</div>
+                <div class="kpi-sub" id="hub-kpi-quotas-sub">只读缓存，不消耗配额</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">模型指纹检测（Fingerprint）</h2>
+                  <p class="card-desc">展示您有权使用的模型最近指纹判定，红色表示活跃账号存在疑似降级风险。</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-hub">刷新总览</button>
+              </div>
+              <div id="hub-fp-list" class="hub-grid">
+                <div class="muted-sm">加载中…</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">鹈鹕骑车动画（Pelican Lab）</h2>
+                  <p class="card-desc">只读预览您可用模型的最近动画实测作品与历史存档版本。</p>
+                </div>
+              </div>
+              <div id="hub-pelican-list" class="hub-grid">
+                <div class="muted-sm">加载中…</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">模型与订阅池额度</h2>
+                  <p class="card-desc">仅显示您名下 Key 允许访问的供应商当前余量与重置倒计时。</p>
+                </div>
+              </div>
+              <div id="hub-quotas-list" class="hub-grid">
+                <div class="muted-sm">加载中…</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">可用模型与客户端限制</h2>
+                  <p class="card-desc">点击任意模型即可复制模型 ID；橙色标签代表仅限指定客户端调用。</p>
+                </div>
+                <input type="search" id="hub-model-search" placeholder="搜索模型 ID 或名称…" style="max-width:240px;">
+              </div>
+              <div id="hub-models-list" class="hub-grid"></div>
+            </div>
+          </div><!-- /ppanel-overview -->
+
+          <!-- PANEL 3: DEGRADATION EMAIL SUBSCRIPTIONS -->
+          <div id="ppanel-alerts" hidden>
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">模型降级邮件订阅</h2>
+                  <p class="card-desc">当您有权使用的模型出现指纹疑似降级（<code>suspect</code>）或定时测试异常时，自动发送提醒到您的已验证邮箱。</p>
+                </div>
+                <span class="badge badge-neutral" id="sub-status-badge">未订阅</span>
+              </div>
+
+              <div id="sub-unavail-banner" class="banner banner-warning" hidden></div>
+
+              <div class="field">
+                <label>收件邮箱（来自当前已验证账号）</label>
+                <div class="code-box" id="sub-email-box">—</div>
+              </div>
+
+              <label class="check-row">
+                <input type="checkbox" id="sub-enabled">
+                <span><strong>开启模型降级邮件提醒</strong></span>
+              </label>
+
+              <div id="sub-options-box" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+                <label class="check-row">
+                  <input type="checkbox" id="sub-notify-fp" checked>
+                  <span>模型指纹判定疑似降级（<code>suspect</code>）时发送邮件</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="sub-notify-pelican">
+                  <span>鹈鹕定时巡检（Pelican Lab）失败时发送邮件</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="sub-notify-recovery" checked>
+                  <span>模型恢复正常时发送恢复通知</span>
+                </label>
+
+                <div class="field" style="margin-top:12px;">
+                  <label>关注模型范围</label>
+                  <label class="check-row">
+                    <input type="radio" name="sub-scope" id="sub-scope-all" value="all" checked>
+                    <span>全部我有权使用的模型（推荐，后续新增权限自动覆盖）</span>
+                  </label>
+                  <label class="check-row">
+                    <input type="radio" name="sub-scope" id="sub-scope-custom" value="custom">
+                    <span>仅关注以下勾选的指定模型</span>
+                  </label>
+                </div>
+
+                <div id="sub-custom-models-wrap" class="field" hidden>
+                  <div class="model-chip-list" id="sub-model-chips"></div>
+                  <div class="hint">仅列出您当前 Key 有权限的模型。</div>
+                </div>
+              </div>
+
+              <div class="actions-bar">
+                <button type="button" class="btn btn-primary" id="btn-save-sub">保存订阅设置</button>
+                <span class="muted-sm" id="sub-save-msg"></span>
+              </div>
+            </div>
+          </div><!-- /ppanel-alerts -->
         </section>
       </div>
     </main>
   </div>
 
-  <!-- Confirm modal -->
+  <!-- Confirm & Pelican preview modal -->
   <div id="modal-backdrop" class="modal-backdrop" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-card" id="modal-card" role="dialog" aria-modal="true">
       <h3 class="modal-title" id="modal-title">确认</h3>
       <div class="modal-body" id="modal-body"></div>
       <div class="modal-actions" id="modal-actions"></div>

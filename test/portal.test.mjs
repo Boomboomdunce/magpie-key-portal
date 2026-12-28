@@ -616,17 +616,17 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     const carolKey2Res = await fetch(`${portalBase}/api/key/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${carolSid}` },
-      body: JSON.stringify({ label: "lyq" }),
+      body: JSON.stringify({ label: "work" }),
     });
     assert.equal(carolKey2Res.status, 200);
     const carolKey2Json = await carolKey2Res.json();
-    assert.equal(carolKey2Json.key.label, "lyq");
-    assert.match(carolKey2Json.key.name, /carol-lyq/);
+    assert.equal(carolKey2Json.key.label, "work");
+    assert.match(carolKey2Json.key.name, /carol-work/);
 
     const carolKey3Res = await fetch(`${portalBase}/api/key/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${carolSid}` },
-      body: JSON.stringify({ label: "bjz" }),
+      body: JSON.stringify({ label: "ci" }),
     });
     assert.equal(carolKey3Res.status, 200);
     const carolKey3Json = await carolKey3Res.json();

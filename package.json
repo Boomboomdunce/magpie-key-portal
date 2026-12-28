@@ -1,7 +1,7 @@
 {
   "name": "magpie-key-portal",
-  "version": "0.4.0",
-  "description": "Magpie Team Manager plugin: unified gateway key self-service (Email OTP & Feishu OAuth), built-in model/quota/health overview, model degradation email alerts, and scheduled fingerprint checks.",
+  "version": "0.4.1",
+  "description": "Magpie Team Manager plugin: self-service gateway keys (Email OTP & Feishu/Lark OAuth), built-in model/quota/health overview, model degradation email alerts, and scheduled fingerprint checks.",
   "type": "module",
   "main": "./index.mjs",
   "license": "MIT",
@@ -26,6 +26,7 @@
     "ui",
     "server",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE"
   ],
   "scripts": {
@@ -41,10 +42,10 @@
     "url": "https://github.com/Boomboomdunce/magpie-key-portal/issues"
   },
   "magpie": {
-    "name": "团队管理",
+    "name": "Team Manager",
     "summary": {
       "zh": "团队一体化管理插件：企业邮箱与飞书 OAuth 自助发 Key（支持 1 人多 Key 与外部审批）、内置模型/额度/健康总览、模型指纹/鹈鹕降级邮件告警订阅与定时自动指纹巡检。",
-      "en": "All-in-one Magpie Team Manager: Email OTP & Feishu OAuth gateway key portal (1:N keys & external approval), built-in model/quota/health overview, model degradation alert subscriptions, and scheduled fingerprint checks."
+      "en": "All-in-one Magpie Team Manager: Email OTP & Feishu/Lark OAuth gateway key portal (1:N keys & external approval), model/quota/health overview, degradation alert subscriptions, and scheduled fingerprint checks."
     },
     "page": {
       "title": "Team Manager",
@@ -68,7 +69,6 @@
       "gatewayUrl": "http://127.0.0.1:3425",
       "fingerprintUrl": "http://127.0.0.1:3488"
     },
-    "icon": "page/icon.svg"
-  },
-  "icon": "page/icon.svg"
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMjU2M2ViIiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cGF0aCBkPSJNMTIgMi41TDQuNSA1Ljh2NS40YzAgNC44IDMuMiA5LjEgNy41IDEwLjMgNC4zLTEuMiA3LjUtNS41IDcuNS0xMC4zVjUuOEwxMiAyLjV6Ii8+CiAgPGNpcmNsZSBjeD0iMTAuMiIgY3k9IjExLjIiIHI9IjIuMSIvPgogIDxwYXRoIGQ9Ik0xMi4zIDExLjJoNC4yTTE0LjcgMTEuMnYxLjhNMTYuNSAxMS4ydjEuMyIvPgo8L3N2Zz4="
+  }
 }

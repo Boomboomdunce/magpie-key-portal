@@ -512,3 +512,311 @@ test("v0.4.0 Unified Portal Overview (no /_hub compat), Degradation Alert Engine
     rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test("v0.4.2 Default-routed (__default__) fingerprint degradation alerts when per-account activeAccounts exist, with cross-track dedup, restart resilience, and recovery", async () => {
+  const adminKey = "sk-magpie-key-admin-v042";
+  const mockGw = await createMockGatewayAndAdmin(adminKey);
+  const mockFp = await createMockFingerprintService();
+  const configDir = mkdtempSync(join(tmpdir(), "magpie-portal-mon-v042-"));
+  const fpJobsDir = join(configDir, "fingerprint", "jobs");
+  mkdirSync(fpJobsDir, { recursive: true });
+
+  const baseNow = Date.now();
+  writeFileSync(
+    join(configDir, "providers.json"),
+    JSON.stringify({ providers: [{ id: "codex" }, { id: "deepseek" }], groups: [] }),
+  );
+  writeFileSync(
+    join(configDir, "logins.json"),
+    JSON.stringify([
+      { agent: "codex", id: "acc_active", user: "codex-active@vendor.test", on: true, paused: false },
+    ]),
+  );
+
+  // Initial per-account match run (like scheduled perAccount=true check)
+  const t0 = new Date(baseNow - 60_000).toISOString();
+  writeFileSync(
+    join(fpJobsDir, "job-0-per-account-match.json"),
+    JSON.stringify({
+      id: "peracc01",
+      createdAt: t0,
+      finishedAt: t0,
+      state: "completed",
+      results: [
+        {
+          state: "completed",
+          target: { model: "codex/gpt-5.4", account: "codex-active@vendor.test" },
+          analysis: { decision: "scored", prediction: "gpt-5.4", results: [{ model: "gpt-5.4", probability: 0.96, score: 3.7 }] },
+          samples: [],
+        },
+      ],
+    }),
+  );
+
+  const sentEmails = [];
+  const sendMail = async (msg) => {
+    sentEmails.push(msg);
+    return { ok: true };
+  };
+  const dataDir = join(configDir, "key-portal");
+
+  const startTestRuntime = () =>
+    startDualServers({
+      port: 0,
+      portalPort: 0,
+      portalPrefix: "/_register",
+      gatewayUrl: mockGw.url,
+      fingerprintUrl: mockFp.url,
+      adminKey,
+      configDir,
+      dataDir,
+      disableMonitorTimer: true,
+      sendMail,
+    });
+
+  let runtime = await startTestRuntime();
+  try {
+    const adminBase = `http://127.0.0.1:${runtime.adminPort}`;
+    const adminHtml = await (await fetch(`${adminBase}/`)).text();
+    const adminToken = adminHtml.match(/name="portal-admin-token" content="([^"]+)"/)[1];
+    const adminHeaders = { "Content-Type": "application/json", "X-Portal-Admin-Token": adminToken };
+
+    const cfgRes = await fetch(`${adminBase}/api/config`, {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({
+        registration: { allowedDomains: ["company.test"], externalEmailMode: "approval" },
+        email: {
+          enabled: true,
+          smtp: { host: "smtp.test", port: 465, security: "smtps", user: "bot@company.test", pass: "secret", fromAddress: "noreply@company.test" },
+        },
+        monitor: {
+          enabled: true,
+          alertCooldownMin: 120,
+          notifyOnRecovery: true,
+          adminEmails: ["admin@company.test"],
+          allowMemberSubscribe: true,
+          fingerprintUrl: mockFp.url,
+        },
+      }),
+    });
+    assert.equal(cfgRes.status, 200);
+
+    await fetch(`${adminBase}/api/members/bind`, {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({ email: "alice@company.test", displayName: "Alice", keyId: "k_alice" }),
+    });
+    await fetch(`${adminBase}/api/members/bind`, {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({ email: "bob@partner.org", displayName: "Bob", keyId: "k_bob" }),
+    });
+
+    const alice = runtime.core.db.getMemberByEmail("alice@company.test");
+    const bob = runtime.core.db.getMemberByEmail("bob@partner.org");
+    runtime.core.db.upsertAlertSubscription({ memberId: alice.id, enabled: true, models: [], notifyFingerprint: true, notifyPelican: false, notifyRecovery: true });
+    runtime.core.db.upsertAlertSubscription({ memberId: bob.id, enabled: true, models: [], notifyFingerprint: true, notifyPelican: false, notifyRecovery: true });
+
+    // 1. Baseline poll seeds per-account match silently
+    const seed = await runtime.monitorService.pollOnce({ allowSchedule: false, now: baseNow });
+    assert.equal(seed.sent, 0);
+    assert.equal(sentEmails.length, 0);
+
+    // 2. Write a newer default-routed (account=null) suspect run AFTER baseline_seeded_at,
+    //    then restart the server (simulating plugin upgrade/restart AFTER the run finished!)
+    const tDefSuspect = baseNow + 10_000;
+    writeFileSync(
+      join(fpJobsDir, "job-1-default-suspect.json"),
+      JSON.stringify({
+        id: "defdeg01",
+        createdAt: new Date(tDefSuspect).toISOString(),
+        finishedAt: new Date(tDefSuspect).toISOString(),
+        state: "completed",
+        results: [
+          {
+            state: "completed",
+            target: { model: "codex/gpt-5.4" },
+            analysis: { decision: "scored", prediction: "gpt-4o-mini", results: [{ model: "gpt-4o-mini", probability: 1, score: 4.5 }] },
+            samples: [],
+          },
+        ],
+      }),
+    );
+
+    await runtime.close();
+    runtime = await startTestRuntime();
+
+    // Even after restart (startedAt > tDefSuspect > baseline_seeded_at), default-routed suspect MUST alert!
+    const p1 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tDefSuspect + 5_000 });
+    assert.equal(p1.events.length, 1);
+    assert.equal(p1.events[0].eventType, "degraded");
+    assert.equal(p1.events[0].modelId, "codex/gpt-5.4");
+    assert.equal(sentEmails.length, 2); // admin + Alice (Bob has deepseek/* only)
+    assert.ok(sentEmails.some((m) => m.to === "admin@company.test"));
+    assert.ok(sentEmails.some((m) => m.to === "alice@company.test"));
+    assert.equal(sentEmails.some((m) => m.to === "bob@partner.org"), false);
+
+    // 3. Subsequent per-account suspect run within cooldown window -> suppressed (0 extra emails), alert_active=1 saved
+    sentEmails.length = 0;
+    const tAccSuspect = tDefSuspect + 60_000;
+    writeFileSync(
+      join(fpJobsDir, "job-2-per-account-suspect.json"),
+      JSON.stringify({
+        id: "perdeg02",
+        createdAt: new Date(tAccSuspect).toISOString(),
+        finishedAt: new Date(tAccSuspect).toISOString(),
+        state: "completed",
+        results: [
+          {
+            state: "completed",
+            target: { model: "codex/gpt-5.4", account: "codex-active@vendor.test" },
+            analysis: { decision: "scored", prediction: "gpt-4o-mini", results: [{ model: "gpt-4o-mini", probability: 0.99, score: 4.4 }] },
+            samples: [],
+          },
+        ],
+      }),
+    );
+    const p2 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tAccSuspect + 2_000 });
+    assert.equal(p2.events.length, 0);
+    assert.equal(sentEmails.length, 0);
+    assert.equal(runtime.core.db.getAlertState("fp:codex/gpt-5.4:codex-active@vendor.test")?.alert_active, 1);
+
+    // 4. Recovery via per-account match newer than both -> clears BOTH tracks and sends exactly 1 recovery per recipient!
+    const tAccRec = tAccSuspect + 120_000;
+    writeFileSync(
+      join(fpJobsDir, "job-3-per-account-recovered.json"),
+      JSON.stringify({
+        id: "perrec03",
+        createdAt: new Date(tAccRec).toISOString(),
+        finishedAt: new Date(tAccRec).toISOString(),
+        state: "completed",
+        results: [
+          {
+            state: "completed",
+            target: { model: "codex/gpt-5.4", account: "codex-active@vendor.test" },
+            analysis: { decision: "scored", prediction: "gpt-5.4", results: [{ model: "gpt-5.4", probability: 0.98, score: 3.9 }] },
+            samples: [],
+          },
+        ],
+      }),
+    );
+    const p3 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tAccRec + 2_000 });
+    assert.equal(p3.events.length, 1);
+    assert.equal(p3.events[0].eventType, "recovered");
+    assert.equal(sentEmails.length, 2);
+    assert.equal(runtime.core.db.getAlertState("fp:codex/gpt-5.4:codex-active@vendor.test")?.alert_active, 0);
+    assert.equal(runtime.core.db.getAlertState("fp:codex/gpt-5.4:__default__")?.alert_active, 0);
+
+    // 5. Repeat poll does NOT re-trigger on the stale older default-routed suspect job
+    sentEmails.length = 0;
+    const p4 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tAccRec + 10_000 });
+    assert.equal(p4.events.length, 0);
+    assert.equal(sentEmails.length, 0);
+
+    // 6. Cross-track recovery when ONLY __default__ alerted (per-account stayed match), then newer per-account match arrives
+    const tDefSuspect2 = tAccRec + 60_000;
+    writeFileSync(
+      join(fpJobsDir, "job-4-default-suspect-only.json"),
+      JSON.stringify({
+        id: "defdeg04",
+        createdAt: new Date(tDefSuspect2).toISOString(),
+        finishedAt: new Date(tDefSuspect2).toISOString(),
+        state: "completed",
+        results: [
+          {
+            state: "completed",
+            target: { model: "codex/gpt-5.4" },
+            analysis: { decision: "scored", prediction: "gpt-4o-mini", results: [{ model: "gpt-4o-mini", probability: 0.99, score: 4.3 }] },
+            samples: [],
+          },
+        ],
+      }),
+    );
+    const p5 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tDefSuspect2 + 2_000 });
+    assert.equal(p5.events.length, 1);
+    assert.equal(p5.events[0].eventType, "degraded");
+    assert.equal(sentEmails.length, 2);
+
+    sentEmails.length = 0;
+    const tAccRec2 = tDefSuspect2 + 60_000;
+    writeFileSync(
+      join(fpJobsDir, "job-5-per-account-recovers-default.json"),
+      JSON.stringify({
+        id: "perrec05",
+        createdAt: new Date(tAccRec2).toISOString(),
+        finishedAt: new Date(tAccRec2).toISOString(),
+        state: "completed",
+        results: [
+          {
+            state: "completed",
+            target: { model: "codex/gpt-5.4", account: "codex-active@vendor.test" },
+            analysis: { decision: "scored", prediction: "gpt-5.4", results: [{ model: "gpt-5.4", probability: 0.97, score: 3.8 }] },
+            samples: [],
+          },
+        ],
+      }),
+    );
+    const p6 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tAccRec2 + 2_000 });
+    assert.equal(p6.events.length, 1);
+    assert.equal(p6.events[0].eventType, "recovered");
+    assert.equal(sentEmails.length, 2);
+    assert.equal(runtime.core.db.getAlertState("fp:codex/gpt-5.4:__default__")?.alert_active, 0);
+
+    // 7. Cross-track recovery B: single active account degrades, then newer __default__ match recovers it
+    sentEmails.length = 0;
+    const tAccDeg3 = tAccRec2 + 60_000;
+    writeFileSync(
+      join(fpJobsDir, "job-6-acc-suspect.json"),
+      JSON.stringify({
+        id: "perdeg06",
+        createdAt: new Date(tAccDeg3).toISOString(),
+        finishedAt: new Date(tAccDeg3).toISOString(),
+        state: "completed",
+        results: [
+          {
+            state: "completed",
+            target: { model: "codex/gpt-5.4", account: "codex-active@vendor.test" },
+            analysis: { decision: "scored", prediction: "gpt-4o-mini", results: [{ model: "gpt-4o-mini", probability: 0.95, score: 4.1 }] },
+            samples: [],
+          },
+        ],
+      }),
+    );
+    const p7 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tAccDeg3 + 2_000 });
+    assert.equal(p7.events.length, 1);
+    assert.equal(p7.events[0].eventType, "degraded");
+    assert.equal(sentEmails.length, 2);
+
+    sentEmails.length = 0;
+    const tDefRec3 = tAccDeg3 + 60_000;
+    writeFileSync(
+      join(fpJobsDir, "job-7-default-recovers-acc.json"),
+      JSON.stringify({
+        id: "defrec07",
+        createdAt: new Date(tDefRec3).toISOString(),
+        finishedAt: new Date(tDefRec3).toISOString(),
+        state: "completed",
+        results: [
+          {
+            state: "completed",
+            target: { model: "codex/gpt-5.4" },
+            analysis: { decision: "scored", prediction: "gpt-5.4", results: [{ model: "gpt-5.4", probability: 0.99, score: 4.0 }] },
+            samples: [],
+          },
+        ],
+      }),
+    );
+    const p8 = await runtime.monitorService.pollOnce({ allowSchedule: false, now: tDefRec3 + 2_000 });
+    assert.equal(p8.events.length, 1);
+    assert.equal(p8.events[0].eventType, "recovered");
+    assert.equal(sentEmails.length, 2);
+    assert.equal(runtime.core.db.getAlertState("fp:codex/gpt-5.4:codex-active@vendor.test")?.alert_active, 0);
+    assert.equal(runtime.core.db.getAlertState("fp:codex/gpt-5.4:__default__")?.alert_active, 0);
+  } finally {
+    await runtime.close();
+    await mockGw.close();
+    await mockFp.close();
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});

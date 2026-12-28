@@ -96,6 +96,43 @@
     return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  function fmtResetRelative(val) {
+    if (!val) return "";
+    const ms = typeof val === "number" ? val : Date.parse(val);
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    const diffMin = Math.round((ms - Date.now()) / 60_000);
+    if (diffMin <= 0) return "即将重置";
+    if (diffMin < 60) return `${diffMin} 分钟后重置`;
+    const h = Math.floor(diffMin / 60);
+    const m = diffMin % 60;
+    if (h < 24) return m ? `${h}h${m}m 后重置` : `${h} 小时后重置`;
+    const days = Math.floor(h / 24);
+    const rh = h % 24;
+    return rh ? `${days}天${rh}h 后重置` : `${days} 天后重置`;
+  }
+
+  function normalizeQuotaWindows(card) {
+    const wins = Array.isArray(card.windows) ? card.windows : [];
+    if (!wins.some((w) => w && w.pool)) return wins;
+    const byPool = new Map();
+    const out = [];
+    for (const w of wins) {
+      if (!w) continue;
+      if (!w.pool) { out.push(w); continue; }
+      const existing = byPool.get(w.pool);
+      const used = Number(w.used || 0);
+      if (!existing) {
+        const merged = { ...w, name: w.pool };
+        byPool.set(w.pool, merged);
+        out.push(merged);
+      } else if (used > Number(existing.used || 0)) {
+        existing.used = used;
+        existing.resetsAt = w.resetsAt || existing.resetsAt;
+      }
+    }
+    return out;
+  }
+
   function buildPelicanSrcDoc(kind, code) {
     if (kind === "svg") {
       return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;background:#0d1117;overflow:hidden;}svg{max-width:100%;max-height:100%;}</style></head><body>${code}</body></html>`;
@@ -268,39 +305,55 @@
       }
     }
 
-    // Quotas
+    // Quotas (sort active cards ahead of paused/errored cards; Magpie windows report `used` 0..100)
     const qWrap = $("hub-quotas-list");
+    const isInactiveCard = (c) =>
+      c.accountStatus === "paused" || c.accountStatus === "off" || (Boolean(c.error) && !(c.windows || []).length);
+    const activeCards = cards.filter((c) => !isInactiveCard(c));
+    const sortedCards = [...activeCards, ...cards.filter((c) => isInactiveCard(c))];
+    $("hub-kpi-quotas").textContent = d.quotas?.allowed ? `${activeCards.length} 活跃 / ${cards.length}` : "未开放";
+
     if (!d.quotas?.allowed) {
       qWrap.innerHTML = `<div class="muted-sm">您的 Key 未开启额度查询权限。</div>`;
-    } else if (!cards.length) {
+    } else if (!sortedCards.length) {
       qWrap.innerHTML = `<div class="muted-sm">当前无可用供应商缓存额度数据。</div>`;
     } else {
-      qWrap.innerHTML = cards.map((c) => {
-        const wins = (c.windows || []).slice(0, 2);
+      qWrap.innerHTML = sortedCards.map((c) => {
+        const wins = normalizeQuotaWindows(c).slice(0, 3);
         const bars = wins.map((w) => {
-          const pct = Math.max(0, Math.min(100, Math.round(Number(w.remaining ?? w.percent ?? 0))));
-          const cls = pct <= 15 ? "danger" : pct <= 35 ? "warn" : "";
+          const left = w.used !== undefined && w.used !== null
+            ? Math.max(0, Math.min(100, 100 - Number(w.used || 0)))
+            : Math.max(0, Math.min(100, Number(w.remaining ?? w.percent ?? 0)));
+          const leftStr = left % 1 === 0 ? String(Math.round(left)) : left.toFixed(1);
+          const cls = left < 15 ? "danger" : left < 40 ? "warn" : "";
+          const resetStr = fmtResetRelative(w.resetsAt);
           return `
             <div style="margin-top:4px;">
-              <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;gap:6px;">
                 <span>${esc(w.label || w.name || "窗口")}</span>
-                <strong class="mono">${pct}%</strong>
+                <strong class="mono">剩 ${leftStr}%</strong>
               </div>
-              <div class="quota-bar-track"><div class="quota-bar-fill ${cls}" style="width:${pct}%"></div></div>
+              <div class="quota-bar-track"><div class="quota-bar-fill ${cls}" style="width:${left.toFixed(1)}%"></div></div>
+              ${w.display || resetStr ? `<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:2px;"><span>${esc(w.display || "")}</span><span>${esc(resetStr)}</span></div>` : ""}
             </div>
           `;
         }).join("");
-        const stBadge = c.accountStatus === "active"
-          ? `<span class="badge badge-success">启用中</span>`
-          : `<span class="badge badge-neutral">${esc(c.accountStatus || "暂停")}</span>`;
+        const stBadge = c.accountStatus === "paused"
+          ? `<span class="badge badge-warning">已暂停</span>`
+          : c.error && !wins.length
+            ? `<span class="badge badge-danger">异常</span>`
+            : c.accountStatus === "active"
+              ? `<span class="badge badge-success">启用中</span>`
+              : `<span class="badge badge-neutral">${esc(c.accountStatus || "未知")}</span>`;
         return `
           <div class="hub-item">
             <div class="hub-item-head">
               <strong>${esc(c.name || c.provider)}</strong>
               ${stBadge}
             </div>
-            ${c.plan ? `<div class="muted-xs">${esc(c.plan)}${c.user ? ` · ${esc(c.user)}` : ""}</div>` : ""}
-            ${bars || `<div class="muted-xs">${esc(c.error || "无窗口数据")}</div>`}
+            ${c.plan || c.user ? `<div class="muted-xs">${esc([c.plan, c.user].filter(Boolean).join(" · "))}</div>` : ""}
+            ${c.error ? `<div class="muted-xs" style="color:var(--danger);">${esc(c.error)}</div>` : ""}
+            ${bars || (!c.error ? `<div class="muted-xs">暂无窗口数据</div>` : "")}
           </div>
         `;
       }).join("");

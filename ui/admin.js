@@ -79,7 +79,8 @@
   }
 
   // Sandbox-safe in-page modal
-  function showModal({ title, html, actions }) {
+  function showModal({ title, html, actions, wide = false }) {
+    $("modal-card")?.classList.toggle("modal-wide", Boolean(wide));
     $("modal-title").textContent = title;
     $("modal-body").innerHTML = html;
     const act = $("modal-actions");
@@ -91,11 +92,100 @@
       btn.textContent = a.label;
       btn.addEventListener("click", () => {
         $("modal-backdrop").hidden = true;
+        $("modal-card")?.classList.remove("modal-wide");
         a.onClick?.();
       });
       act.appendChild(btn);
     }
     $("modal-backdrop").hidden = false;
+  }
+
+  function fmtDur(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return "—";
+    if (n < 1000) return `${Math.round(n)}ms`;
+    if (n < 60_000) return `${(n / 1000).toFixed(1)}s`;
+    return `${Math.floor(n / 60_000)}m ${Math.round((n % 60_000) / 1000)}s`;
+  }
+
+  function openAdminFpHistoryModal(f) {
+    const history = Array.isArray(f.history) ? f.history : [];
+    const accStats = Array.isArray(f.accountsSummary) ? f.accountsSummary : [];
+    let filterKey = "__all__";
+
+    const buildHtml = () => {
+      const filtered = filterKey === "__all__"
+        ? history
+        : history.filter((r) => (r.account || "__default__") === filterKey);
+      const pills = accStats.length > 1
+        ? `<div class="acc-stat-grid">
+            <button type="button" class="acc-stat-pill${filterKey === "__all__" ? " active" : ""}" data-af="__all__">全部 (${history.length})</button>
+            ${accStats.map((a) => `
+              <button type="button" class="acc-stat-pill${filterKey === a.key ? " active" : ""}" data-af="${esc(a.key)}">
+                <span class="mono">${esc(a.account || "默认路由")}</span>
+                ${a.accountActive === true ? `<span class="badge badge-success">启用</span>` : a.accountActive === false ? `<span class="badge badge-warning">已停</span>` : ""}
+                <span class="muted-xs mono">${a.matchCount}正/${a.suspectCount}降</span>
+              </button>
+            `).join("")}
+          </div>`
+        : "";
+
+      const cards = filtered.length
+        ? filtered.map((r, idx) => {
+            const prob = typeof r.probability === "number" ? ` ${(r.probability * 100).toFixed(1)}%` : "";
+            const score = typeof r.score === "number" ? ` · score ${r.score.toFixed(3)}` : "";
+            const cands = (r.candidates || []).map((c, ci) => {
+              const pct = typeof c.probability === "number" ? Math.max(0, Math.min(100, c.probability * 100)) : 0;
+              const isExp = r.expected && String(c.model || "").toLowerCase() === String(r.expected).toLowerCase();
+              const cls = isExp ? "match" : (ci === 0 && r.verdict === "suspect" ? "suspect" : "");
+              return `<div class="cand-row"><span class="mono">${esc(c.displayName || c.model || "—")}${isExp ? " ✓" : ""}</span><div class="cand-bar-track"><div class="cand-bar-fill ${cls}" style="width:${pct.toFixed(1)}%"></div></div><span class="mono muted-xs">${pct.toFixed(1)}%${c.score != null ? ` (${c.score})` : ""}</span></div>`;
+            }).join("");
+            const samples = (r.samples || []).length
+              ? `<div class="table-wrap"><table class="sample-table"><thead><tr><th>#</th><th>状态</th><th>返回模型</th><th>TTFT</th><th>长度</th><th>异常</th></tr></thead><tbody>${(r.samples || []).map((s) => `<tr><td class="mono">${esc(s.index)}</td><td>${esc(s.state || "—")}</td><td class="mono">${esc(s.responseModel || "—")}</td><td class="mono">${s.firstByteMs != null ? fmtDur(s.firstByteMs) : "—"}</td><td class="mono">${s.count != null ? `${s.count}${s.expectedCount != null ? `/${s.expectedCount}` : ""}` : "—"}</td><td style="color:var(--danger);">${esc(s.error || "—")}</td></tr>`).join("")}</tbody></table></div>`
+              : "";
+            return `
+              <details class="hist-run-card"${idx === 0 ? " open" : ""}>
+                <summary>
+                  <div class="hist-mini-left">
+                    ${fpVerdictBadge(r.verdict)}
+                    <span class="mono"><strong>${esc(r.prediction || r.error || "—")}</strong>${esc(prob)}${esc(score)}</span>
+                    <span class="badge ${r.accountActive === true ? "badge-success" : r.accountActive === false ? "badge-warning" : "badge-neutral"}">${esc(r.account || "默认路由")}</span>
+                  </div>
+                  <div class="hist-mini-right mono">
+                    <span>${esc(fmtDur(r.durationMs))}</span>
+                    <span>${fmtTime(Date.parse(r.checkedAt || "") || 0)}</span>
+                  </div>
+                </summary>
+                <div class="hist-run-detail">
+                  <div class="muted-xs mono">${esc([r.expected ? `预期：${r.expected}` : "", r.api ? `协议：${r.api}` : "", r.jobId ? `批次：#${r.jobId}` : ""].filter(Boolean).join(" · "))}</div>
+                  ${r.error ? `<div class="banner banner-danger" style="margin:0;padding:6px 10px;"><div>${esc(r.error)}</div></div>` : ""}
+                  ${cands ? `<div class="cand-list">${cands}</div>` : ""}
+                  ${samples}
+                </div>
+              </details>
+            `;
+          }).join("")
+        : `<div class="muted-sm">暂无历史记录</div>`;
+      return `${pills}<div class="hist-modal-scroll">${cards}</div>`;
+    };
+
+    const rebind = () => {
+      $("modal-body").querySelectorAll("[data-af]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          filterKey = btn.dataset.af || "__all__";
+          $("modal-body").innerHTML = buildHtml();
+          rebind();
+        });
+      });
+    };
+
+    showModal({
+      title: `指纹历史详情：${f.model}（共 ${f.totalRuns || history.length} 次）`,
+      html: buildHtml(),
+      wide: true,
+      actions: [{ label: "关闭", cls: "btn-primary", onClick: () => {} }],
+    });
+    rebind();
   }
 
   function confirmModal(title, message, confirmLabel = "确认", danger = false) {
@@ -261,7 +351,6 @@
     $("cfg-default-max-keys").value = String(c.defaultMaxKeysPerMember || 1);
     $("cfg-portal-public-url").value = c.portalPublicUrl || "";
     $("cfg-gateway-public-url").value = c.gatewayPublicUrl || "";
-    $("cfg-hub-public-url").value = c.hubPublicUrl || "";
     $("cfg-allow-self-rotate").checked = c.allowSelfRotate !== false;
     $("cfg-show-template-summary").checked = c.showTemplateSummary !== false;
     $("cfg-trust-proxy").checked = c.trustProxy !== false;
@@ -1088,12 +1177,14 @@
 
     renderSchedModelChips();
 
-    // Fingerprint health table
+    // Fingerprint health table (with 12-run trend strip and full history modal)
     const fpBody = $("mon-fp-tbody");
     if (!fpList.length) {
-      fpBody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">暂无模型指纹历史记录</td></tr>`;
+      fpBody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">暂无模型指纹历史记录</td></tr>`;
     } else {
-      fpBody.innerHTML = fpList.map((f) => {
+      fpBody.innerHTML = "";
+      for (const f of fpList) {
+        const tr = document.createElement("tr");
         const latest = f.latest || {};
         const prob = typeof latest.probability === "number" ? ` (${(latest.probability * 100).toFixed(1)}%)` : "";
         const predHtml = latest.prediction
@@ -1102,16 +1193,24 @@
         const accHtml = (f.activeAccounts || []).length
           ? f.activeAccounts.map((a) => `<span class="badge ${a.verdict === "suspect" ? "badge-danger" : "badge-neutral"}">${esc(a.account || "默认")}</span>`).join(" ")
           : `<span class="muted-xs">${esc(latest.account || "默认路由")}</span>`;
-        return `
-          <tr>
-            <td class="mono"><strong>${esc(f.model)}</strong></td>
-            <td>${fpVerdictBadge(f.verdict)}</td>
-            <td>${predHtml}</td>
-            <td>${accHtml}</td>
-            <td class="mono muted-xs">${fmtTime(Date.parse(latest.checkedAt || "") || 0)}</td>
-          </tr>
+        const dots = (f.history || []).slice(0, 12).reverse().map((r) => {
+          const cls = r.verdict === "match" ? "match" : r.verdict === "suspect" ? "suspect" : r.verdict === "error" ? "error" : "uncertain";
+          return `<span class="hist-dot ${cls}" style="height:12px;width:8px;cursor:default;" title="${esc(`${fmtTime(Date.parse(r.checkedAt || "") || 0)} · ${r.verdict} · ${r.prediction || r.error || "—"}`)}"></span>`;
+        }).join("");
+        tr.innerHTML = `
+          <td class="mono"><strong>${esc(f.model)}</strong></td>
+          <td>${fpVerdictBadge(f.verdict)}</td>
+          <td>${predHtml}</td>
+          <td>${accHtml}</td>
+          <td>
+            <div class="hist-strip" style="margin:0 0 4px;">${dots}</div>
+            <div class="mono muted-xs">${fmtTime(Date.parse(latest.checkedAt || "") || 0)}</div>
+          </td>
+          <td><button type="button" class="btn btn-secondary btn-xs" data-fp-detail="1">历史 (${f.totalRuns || (f.history || []).length})</button></td>
         `;
-      }).join("");
+        tr.querySelector("[data-fp-detail]")?.addEventListener("click", () => openAdminFpHistoryModal(f));
+        fpBody.appendChild(tr);
+      }
     }
 
     // Subscribers table
@@ -1231,7 +1330,6 @@
           defaultMaxKeysPerMember: Number($("cfg-default-max-keys").value || 1),
           portalPublicUrl: $("cfg-portal-public-url").value.trim(),
           gatewayPublicUrl: $("cfg-gateway-public-url").value.trim(),
-          hubPublicUrl: $("cfg-hub-public-url").value.trim(),
           allowSelfRotate: $("cfg-allow-self-rotate").checked,
           showTemplateSummary: $("cfg-show-template-summary").checked,
           trustProxy: $("cfg-trust-proxy").checked,

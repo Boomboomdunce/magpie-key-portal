@@ -125,12 +125,6 @@
             </div>
           </div>
 
-          <div class="field">
-            <label for="cfg-hub-public-url">Remote Hub 额度页地址（可选）</label>
-            <input type="url" id="cfg-hub-public-url" placeholder="https://your-domain.example/_hub/">
-            <div class="hint">填写后员工领完 Key 可一键跳转查看额度与模型状态。</div>
-          </div>
-
           <label class="check-row">
             <input type="checkbox" id="cfg-allow-self-rotate">
             <span>允许员工自助重新生成（重置）自己的 Key（管理员停用后仍禁止自助重置）</span>
@@ -803,11 +797,12 @@
                 <th>指纹状态</th>
                 <th>预期 / 预测</th>
                 <th>活跃账号</th>
-                <th>最近检测时间</th>
+                <th>近 12 次趋势 / 检测时间</th>
+                <th>详情</th>
               </tr>
             </thead>
             <tbody id="mon-fp-tbody">
-              <tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">加载中…</td></tr>
+              <tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">加载中…</td></tr>
             </tbody>
           </table>
         </div>
@@ -900,7 +895,7 @@
 
   <!-- In-page Modal -->
   <div id="modal-backdrop" class="modal-backdrop" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-card" id="modal-card" role="dialog" aria-modal="true">
       <h3 class="modal-title" id="modal-title">确认</h3>
       <div class="modal-body" id="modal-body"></div>
       <div class="modal-actions" id="modal-actions"></div>

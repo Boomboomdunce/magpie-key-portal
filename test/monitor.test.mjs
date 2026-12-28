@@ -67,14 +67,10 @@ async function createMockGatewayAndAdmin(adminKey) {
     { provider: "claude", name: "Claude", user: "claude-secret@vendor.test", plan: "ultra", windows: [{ label: "5h", remaining: 60 }] },
     { provider: "deepseek", name: "DeepSeek", user: "", plan: "api", windows: [{ label: "day", remaining: 95 }] },
   ];
-  const seenXff = [];
-
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const auth = req.headers.authorization || "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    const xff = req.headers["x-forwarded-for"] || "";
-    if (xff) seenXff.push({ path: url.pathname, xff });
 
     const json = (code, obj) => {
       res.writeHead(code, { "Content-Type": "application/json" });
@@ -86,35 +82,17 @@ async function createMockGatewayAndAdmin(adminKey) {
       return json(200, { keys, accountGroups, accountNames: {} });
     }
 
-    // Remote Hub / Gateway endpoints
-    const callerKey = token ? keys.find((k) => k.secret === token) : null;
-    if (token && !callerKey) return json(401, { error: "invalid key" });
-
-    if (url.pathname === "/v1/magpie/limit") {
-      if (!callerKey) return json(401, { error: "key required" });
-      return json(200, { key: callerKey.name, quotas: callerKey.quotas, limited: false, heldTo: callerKey.models });
-    }
-    if (url.pathname === "/v1/magpie/me") {
-      if (!callerKey) return json(401, { error: "key required" });
-      return json(200, { name: callerKey.name, version: "0.1.9999", usage: {}, limits: [], topModels: [] });
-    }
     if (url.pathname === "/v1/models") {
-      const list = callerKey
-        ? allModels.filter((m) => keyAllowsModel(callerKey, m.id, accountGroups))
-        : allModels;
-      return json(200, { data: list });
+      return json(200, { data: allModels });
     }
     if (url.pathname === "/v1/magpie/quotas/cards") {
-      const list = callerKey
-        ? allQuotaCards.filter((c) => c.provider !== "claude")
-        : allQuotaCards;
-      return json(200, { data: list });
+      return json(200, { data: allQuotaCards });
     }
     return json(404, { error: "not found" });
   });
 
   const port = await listen(server);
-  return { url: `http://127.0.0.1:${port}`, seenXff, close: () => close(server) };
+  return { url: `http://127.0.0.1:${port}`, close: () => close(server) };
 }
 
 async function createMockFingerprintService() {
@@ -195,7 +173,7 @@ test("modelAllowed and keyAllowsAccountCard respect globs, regex, and login hash
   );
 });
 
-test("v0.3.0 Unified Hub (/_hub compat + logged-in overview), Degradation Alert Engine, Member Subscriptions, and Scheduled Fingerprint Runner", async () => {
+test("v0.4.0 Unified Portal Overview (no /_hub compat), Degradation Alert Engine, Member Subscriptions, and Scheduled Fingerprint Runner", async () => {
   const configDir = mkdtempSync(join(tmpdir(), "magpie-team-cfg-"));
   const dataDir = join(configDir, "key-portal");
   const fpJobsDir = join(configDir, "fingerprint", "jobs");
@@ -276,7 +254,6 @@ test("v0.3.0 Unified Hub (/_hub compat + logged-in overview), Degradation Alert 
     port: 0,
     portalPort: 0,
     portalPrefix: "/_register",
-    hubPrefix: "/_hub",
     gatewayUrl: mockGw.url,
     fingerprintUrl: mockFp.url,
     adminKey: ADMIN_KEY,
@@ -293,7 +270,6 @@ test("v0.3.0 Unified Hub (/_hub compat + logged-in overview), Degradation Alert 
     const adminBase = `http://127.0.0.1:${runtime.adminPort}`;
     const portalOrigin = `http://127.0.0.1:${runtime.portalPort}`;
     const portalBase = `${portalOrigin}/_register`;
-    const hubBase = `${portalOrigin}/_hub`;
 
     const adminHtml = await (await fetch(`${adminBase}/`)).text();
     const adminToken = adminHtml.match(/name="portal-admin-token" content="([^"]+)"/)[1];
@@ -343,36 +319,13 @@ test("v0.3.0 Unified Hub (/_hub compat + logged-in overview), Degradation Alert 
     assert.equal(runtime.db.getMemberByEmail("alice@company.test").is_external, 0);
     assert.equal(runtime.db.getMemberByEmail("bob@partner.org").is_external, 1);
 
-    // 3. Verify dual-port isolation: monitor endpoints MUST NOT exist on public port (:3497)
+    // 3. Verify dual-port isolation & removal of legacy /_hub/* routes
     assert.equal((await fetch(`${portalBase}/api/monitor/status`)).status, 404);
-    assert.equal((await fetch(`${hubBase}/api/monitor/status`)).status, 404);
+    assert.equal((await fetch(`${portalOrigin}/_hub/`)).status, 404);
+    assert.equal((await fetch(`${portalOrigin}/_hub/healthz`)).status, 404);
+    assert.equal((await fetch(`${portalOrigin}/_hub/api/overview`)).status, 404);
 
-    // 4. Verify backward-compatible /_hub/* endpoints with Bearer key & non-loopback X-Forwarded-For
-    assert.equal((await fetch(`${hubBase}/healthz`)).status, 200);
-    assert.equal((await fetch(`${hubBase}/api/overview`)).status, 401);
-    const hubOvRes = await fetch(`${hubBase}/api/overview`, {
-      headers: { Authorization: "Bearer sk-magpie-key-alice-111111" },
-    });
-    assert.equal(hubOvRes.status, 200);
-    const hubOv = await hubOvRes.json();
-    assert.equal(hubOv.hubAvailable, true);
-    assert.equal(hubOv.models.length, 3);
-    assert.equal(hubOv.quality.fingerprints[0].model, "codex/gpt-5.4");
-    assert.equal(hubOv.quality.pelicans[0].artworkTitle, "Pelican Ride V1");
-    assert.ok(mockGw.seenXff.some((x) => x.path === "/v1/magpie/limit" && x.xff === "198.51.100.1"));
-
-    // Bob cannot view codex/gpt-5.4 Pelican artwork (403)
-    const bobArtRes = await fetch(`${hubBase}/api/pelican-artwork?model=codex/gpt-5.4`, {
-      headers: { Authorization: "Bearer sk-magpie-key-bob-222222" },
-    });
-    assert.equal(bobArtRes.status, 403);
-    const aliceArtRes = await fetch(`${hubBase}/api/pelican-artwork?model=codex/gpt-5.4`, {
-      headers: { Authorization: "Bearer sk-magpie-key-alice-111111" },
-    });
-    assert.equal(aliceArtRes.status, 200);
-    assert.match((await aliceArtRes.json()).code, /Pelican Ride V1/);
-
-    // 5. Log in Alice & Bob via email OTP and verify unified Portal /api/hub/overview + /api/subscriptions
+    // 4. Log in Alice & Bob via email OTP and verify unified Portal /api/hub/* + /api/subscriptions
     const loginEmail = async (email) => {
       await fetch(`${portalBase}/api/email/send-code`, {
         method: "POST",
@@ -403,6 +356,19 @@ test("v0.3.0 Unified Hub (/_hub compat + logged-in overview), Degradation Alert 
     assert.equal(aliceOv.models.some((m) => m.provider === "claude"), false);
     assert.equal(aliceOv.quotas.cards.some((c) => c.provider === "claude"), false);
     assert.equal(aliceOv.quotas.cards.some((c) => c.provider === "codex"), true);
+    assert.equal(aliceOv.quality.fingerprints[0].model, "codex/gpt-5.4");
+    assert.equal(aliceOv.quality.pelicans[0].artworkTitle, "Pelican Ride V1");
+
+    // Session-scoped Pelican artwork: Alice allowed (200), Bob forbidden (403)
+    const aliceArtRes = await fetch(`${portalBase}/api/hub/pelican-artwork?model=codex/gpt-5.4`, {
+      headers: { Cookie: `magpie_portal_sid=${aliceSid}` },
+    });
+    assert.equal(aliceArtRes.status, 200);
+    assert.match((await aliceArtRes.json()).code, /Pelican Ride V1/);
+    const bobArtRes = await fetch(`${portalBase}/api/hub/pelican-artwork?model=codex/gpt-5.4`, {
+      headers: { Cookie: `magpie_portal_sid=${bobSid}` },
+    });
+    assert.equal(bobArtRes.status, 403);
 
     // Both Alice & Bob enable self-service degradation subscriptions (all permitted models)
     const aliceSubRes = await fetch(`${portalBase}/api/subscriptions`, {
@@ -536,6 +502,9 @@ test("v0.3.0 Unified Hub (/_hub compat + logged-in overview), Degradation Alert 
     assert.equal(monStatus.fingerprintService.reachable, true);
     assert.equal(monStatus.enabledSubscribers, 2);
     assert.ok(monStatus.recentAlerts.length >= 4);
+    assert.ok(monStatus.fingerprints[0].history.length >= 3);
+    assert.ok(monStatus.fingerprints[0].accountsSummary.length >= 1);
+    assert.ok(monStatus.pelicans[0].history.length >= 1);
   } finally {
     await runtime.close();
     await mockGw.close();

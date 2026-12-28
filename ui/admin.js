@@ -1,0 +1,1038 @@
+(() => {
+  "use strict";
+
+  const state = {
+    overview: null,
+    magpieKeys: [],
+    magpieGroups: [],
+    accountGroups: [],
+    modelsCatalog: null,
+    members: [],
+    audits: [],
+    selectedModels: new Set(),
+    selectedAccounts: new Set(),
+    activeTab: "overview",
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(str) {
+    return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+
+  function fmtTime(ms) {
+    if (!ms) return "—";
+    try {
+      const d = new Date(Number(ms));
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch {
+      return "—";
+    }
+  }
+
+  function fmtUsd(v) {
+    const n = Number(v || 0);
+    if (!n) return "$0";
+    return n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`;
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制到剪贴板");
+        return true;
+      }
+    } catch { /* fallback below */ }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      showToast("已复制到剪贴板");
+      return true;
+    } catch {
+      showToast("复制失败，请手动选中复制");
+      return false;
+    }
+  }
+
+  // Sandbox-safe in-page modal
+  function showModal({ title, html, actions }) {
+    $("modal-title").textContent = title;
+    $("modal-body").innerHTML = html;
+    const act = $("modal-actions");
+    act.innerHTML = "";
+    for (const a of actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `btn ${a.cls || "btn-secondary"} btn-sm`;
+      btn.textContent = a.label;
+      btn.addEventListener("click", () => {
+        $("modal-backdrop").hidden = true;
+        a.onClick?.();
+      });
+      act.appendChild(btn);
+    }
+    $("modal-backdrop").hidden = false;
+  }
+
+  function confirmModal(title, message, confirmLabel = "确认", danger = false) {
+    return new Promise((resolve) => {
+      showModal({
+        title,
+        html: `<p style="margin:0;">${esc(message)}</p>`,
+        actions: [
+          { label: "取消", cls: "btn-secondary", onClick: () => resolve(false) },
+          { label: confirmLabel, cls: danger ? "btn-danger" : "btn-primary", onClick: () => resolve(true) },
+        ],
+      });
+    });
+  }
+
+  function showSecretModal(title, secret, note) {
+    showModal({
+      title,
+      html: `
+        <div class="banner banner-warning" style="margin-bottom:10px;">
+          <div>${esc(note || "请立即复制保存完整密钥，关闭后将不再显示。")}</div>
+        </div>
+        <div class="secret-box" id="modal-secret-val">${esc(secret)}</div>
+      `,
+      actions: [
+        { label: "复制密钥", cls: "btn-primary", onClick: () => copyText(secret) },
+        { label: "关闭", cls: "btn-secondary", onClick: () => {} },
+      ],
+    });
+  }
+
+  async function api(method, path, body) {
+    const opts = { method, headers: { Accept: "application/json" } };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(path, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function parseLines(text) {
+    return String(text || "")
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  // Theme handling (sandbox-safe)
+  function applyTheme(mode) {
+    document.documentElement.dataset.theme = mode;
+    $("btn-theme").textContent = mode === "dark" ? "浅色" : "深色";
+    try { localStorage.setItem("magpieKeyPortal.theme", mode); } catch { /* sandboxed */ }
+  }
+
+  function initTheme() {
+    const params = new URLSearchParams(location.search);
+    const q = params.get("theme");
+    let saved = "";
+    try { saved = localStorage.getItem("magpieKeyPortal.theme") || ""; } catch { /* ignore */ }
+    const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
+    applyTheme(q === "dark" || q === "light" ? q : saved || (prefersDark ? "dark" : "light"));
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.hidden = p.id !== `tab-${tab}`;
+    });
+    if (tab === "groups") loadGroupsAndModels();
+    else if (tab === "members") loadMembers();
+    else if (tab === "audits") loadAudits();
+  }
+
+  // --- Overview & Config ---
+  async function loadOverview() {
+    try {
+      const data = await api("GET", "api/overview");
+      state.overview = data;
+      renderOverview(data);
+    } catch (err) {
+      showGlobalBanner(`读取管理概览失败：${err.message}`, "danger");
+    }
+  }
+
+  function showGlobalBanner(text, tone = "warning") {
+    const b = $("global-banner");
+    if (!text) { b.hidden = true; return; }
+    b.className = `banner banner-${tone}`;
+    b.textContent = text;
+    b.hidden = false;
+  }
+
+  function renderOverview(data) {
+    const { config: c, runtime: rt, status: st } = data;
+
+    // KPIs
+    $("kpi-magpie").textContent = st.magpieOk ? "已连通" : "未连通";
+    $("kpi-magpie").style.color = st.magpieOk ? "var(--success)" : "var(--danger)";
+    $("kpi-magpie-sub").textContent = st.magpieOk
+      ? `${st.totalMagpieKeys} 把网关 Key · ${st.groupCount} 个分组`
+      : (st.magpieError || "请配置 admin=local 网关 Key");
+
+    $("kpi-group").textContent = st.defaultGroupReady ? c.defaultGroup : (c.defaultGroup ? `${c.defaultGroup} (失效)` : "未设置");
+    $("kpi-group").style.color = st.defaultGroupReady ? "var(--accent)" : "var(--warning)";
+    $("kpi-group-sub").textContent = st.defaultGroupReady
+      ? `已有 ${st.defaultGroup.memberCount} 名成员 · ${st.defaultGroup.models.length ? `${st.defaultGroup.models.length} 条模型规则` : "全部模型"}`
+      : "未就绪前自助领取将自动安全拦截";
+
+    const chNames = [];
+    if (st.emailReady) chNames.push("邮箱");
+    if (st.feishuReady) chNames.push("飞书");
+    $("kpi-channels").textContent = chNames.length ? chNames.join(" + ") : "均未启用";
+    $("kpi-channels-sub").textContent = c.registration.allowedDomains.length
+      ? `允许域名：${c.registration.allowedDomains.map((d) => `@${d}`).join(", ")}`
+      : "尚未配置公司邮箱域名白名单";
+
+    $("kpi-members").textContent = String(st.members.total);
+    $("kpi-members-sub").textContent = `运行中 ${st.members.active} · 待审批 ${st.members.pendingApproval} · 停用/离职 ${st.members.disabled + st.members.resigned}`;
+
+    $("tab-count-groups").textContent = String(st.groupCount);
+    $("tab-count-members").textContent = String(st.members.total);
+    $("tab-count-members").className = st.members.pendingApproval > 0 ? "tab-count warn" : "tab-count";
+
+    // Global warning banner
+    const warns = [];
+    if (!st.magpieOk) warns.push("Magpie 管理连接未就绪");
+    if (!st.defaultGroupReady) warns.push("尚未配置有效的默认注册模板分组");
+    if (!st.emailReady && !st.feishuReady) warns.push("邮箱验证码与飞书登录通道均未启用");
+    showGlobalBanner(warns.length ? `待完成配置：${warns.join("；")}。` : "", "warning");
+
+    // Admin Key badge
+    $("badge-admin-key").textContent = c.hasAdminKey ? `已保存 (${c.adminKeyMasked})` : "未配置 Key";
+    $("badge-admin-key").className = `badge ${c.hasAdminKey ? "badge-success" : "badge-warning"}`;
+
+    // Fill overview form
+    $("cfg-gateway-url").value = c.magpieGatewayUrl || "";
+    $("cfg-admin-key").value = "";
+    $("cfg-portal-title").value = c.portalTitle || "";
+    $("cfg-portal-subtitle").value = c.portalSubtitle || "";
+    $("cfg-key-name-tpl").value = c.keyNameTemplate || "{name} ({email})";
+    $("cfg-portal-public-url").value = c.portalPublicUrl || "";
+    $("cfg-gateway-public-url").value = c.gatewayPublicUrl || "";
+    $("cfg-hub-public-url").value = c.hubPublicUrl || "";
+    $("cfg-allow-self-rotate").checked = c.allowSelfRotate !== false;
+    $("cfg-show-template-summary").checked = c.showTemplateSummary !== false;
+    $("cfg-trust-proxy").checked = c.trustProxy !== false;
+
+    // Runtime panel
+    $("rt-admin-port").textContent = `127.0.0.1:${rt.adminPort}`;
+    $("rt-portal-port").textContent = `127.0.0.1:${rt.portalPort} (${rt.portalPrefix})`;
+    $("rt-caddy-snippet").textContent = rt.caddySnippet;
+    $("rt-redirect-uri").textContent = rt.suggestedRedirectUri;
+
+    // Fill channels form
+    $("cfg-allowed-domains").value = (c.registration.allowedDomains || []).join("\n");
+    $("cfg-extra-emails").value = (c.registration.extraAllowedEmails || []).join("\n");
+    $("cfg-blocked-emails").value = (c.registration.blockedEmails || []).join("\n");
+    $("cfg-reject-plus").checked = c.registration.rejectPlusAlias !== false;
+    $("cfg-approval-required").checked = Boolean(c.approvalRequired);
+
+    $("cfg-email-enabled").checked = Boolean(c.email.enabled);
+    $("cfg-smtp-host").value = c.email.smtp.host || "";
+    $("cfg-smtp-port").value = String(c.email.smtp.port || 465);
+    $("cfg-smtp-security").value = c.email.smtp.security || "smtps";
+    $("cfg-smtp-user").value = c.email.smtp.user || "";
+    $("cfg-smtp-pass").value = "";
+    $("hint-smtp-pass").textContent = c.email.smtp.hasPass ? "已保存 SMTP 密码（留空则保持不变）" : "未保存密码";
+    $("cfg-smtp-from-name").value = c.email.smtp.fromName || "";
+    $("cfg-smtp-from-addr").value = c.email.smtp.fromAddress || "";
+    $("cfg-otp-ttl").value = String(c.email.otpTtlSec || 600);
+    $("cfg-otp-cooldown").value = String(c.email.cooldownSec || 60);
+    $("cfg-otp-hour-email").value = String(c.email.maxPerEmailHour || 5);
+    $("cfg-smtp-reject-unauth").checked = c.email.smtp.rejectUnauthorized !== false;
+
+    $("cfg-feishu-enabled").checked = Boolean(c.feishu.enabled);
+    $("cfg-feishu-platform").value = c.feishu.platform || "feishu";
+    $("cfg-feishu-appid").value = c.feishu.appId || "";
+    $("cfg-feishu-secret").value = "";
+    $("hint-feishu-secret").textContent = c.feishu.hasAppSecret
+      ? `已保存 App Secret (${c.feishu.appSecretMasked}，留空保持不变)`
+      : "未保存 App Secret";
+    $("cfg-feishu-redirect").value = c.feishu.redirectUri || "";
+    $("cfg-feishu-tenants").value = (c.feishu.allowedTenantKeys || []).join("\n");
+    $("cfg-feishu-scopes").value = c.feishu.oauthScopes || "";
+    $("cfg-feishu-req-email").checked = c.feishu.requireEmailDomain !== false;
+    $("cfg-feishu-auto-disable").checked = Boolean(c.feishu.autoDisableOnResign);
+  }
+
+  // --- Template Groups & Models ---
+  async function loadGroupsAndModels() {
+    try {
+      const [keysData, modelsData] = await Promise.all([
+        api("GET", "api/magpie/keys"),
+        api("GET", "api/magpie/models"),
+      ]);
+      state.magpieKeys = keysData.keys || [];
+      state.magpieGroups = keysData.groups || [];
+      state.accountGroups = keysData.accountGroups || [];
+      state.modelsCatalog = modelsData;
+      renderGroupsList(keysData.defaultGroup || "");
+      renderCloneKeyOptions();
+      renderModelPickers();
+      renderAccountGroupPickers();
+      renderBindKeyOptions();
+    } catch (err) {
+      $("groups-list").innerHTML = `<div class="banner banner-danger">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderGroupsList(defaultGroup) {
+    const wrap = $("groups-list");
+    if (!state.magpieGroups.length) {
+      wrap.innerHTML = `<div class="banner banner-info" style="grid-column:1/-1;margin:0;">当前 Magpie 尚无任何 Key Group。可在下方直接参考现有网关 Key 创建第一个模板分组。</div>`;
+      return;
+    }
+    wrap.innerHTML = "";
+    for (const g of state.magpieGroups) {
+      const isDef = g.name === defaultGroup;
+      const card = document.createElement("div");
+      card.className = `group-card${isDef ? " is-default" : ""}`;
+      const limText = g.limit
+        ? `${g.limit.period}${g.limit.cost ? ` $${g.limit.cost}` : ""}${g.limit.tokens ? ` ${g.limit.tokens} tok` : ""}`
+        : "无预算上限";
+      const modelsText = g.models.length ? g.models.slice(0, 6).join(", ") + (g.models.length > 6 ? ` 等 ${g.models.length} 项` : "") : "全部模型";
+      const accText = g.accountsDisplay.length ? g.accountsDisplay.join(", ") : "不限账号";
+      card.innerHTML = `
+        <div class="group-card-head">
+          <span class="group-card-title">${esc(g.name)}</span>
+          ${isDef ? `<span class="badge badge-accent">默认注册分组</span>` : `<span class="badge badge-neutral">${g.memberCount} 名成员</span>`}
+        </div>
+        <div class="muted-xs"><strong>模型：</strong><span class="mono">${esc(modelsText)}</span></div>
+        <div class="muted-xs"><strong>账号：</strong>${esc(accText)}</div>
+        <div class="muted-xs">
+          <strong>额度查询：</strong>${g.quotas ? "开启" : "关闭"} ·
+          <strong>限额：</strong>${esc(limText)} ·
+          <strong>并发：</strong>${g.maxConcurrency || "不限"}
+        </div>
+        <div class="actions-bar" style="margin-top:4px;">
+          ${isDef ? "" : `<button type="button" class="btn btn-primary btn-xs" data-act="set-default">设为默认</button>`}
+          <button type="button" class="btn btn-secondary btn-xs" data-act="edit-group">编辑权限</button>
+        </div>
+      `;
+      card.querySelector('[data-act="set-default"]')?.addEventListener("click", async () => {
+        try {
+          await api("POST", "api/groups/select-default", { name: g.name });
+          showToast(`已将「${g.name}」设为默认注册分组`);
+          await Promise.all([loadOverview(), loadGroupsAndModels()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      card.querySelector('[data-act="edit-group"]')?.addEventListener("click", () => {
+        fillTemplateForm({
+          name: g.name,
+          models: g.models,
+          accounts: g.accounts,
+          quotas: g.quotas,
+          kinds: g.kinds,
+          maxConcurrency: g.maxConcurrency,
+          noQueue: g.noQueue,
+          maxSessions: g.maxSessions,
+          limit: g.limit,
+        });
+        showToast(`已载入分组「${g.name}」配置到下方编辑器`);
+      });
+      wrap.appendChild(card);
+    }
+  }
+
+  function renderCloneKeyOptions() {
+    const sel = $("tpl-clone-source");
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">-- 选择现有网关 Key 作为参考 --</option>`;
+    for (const k of state.magpieKeys) {
+      if (k.readOnly || k.browser) continue;
+      const opt = document.createElement("option");
+      opt.value = k.id;
+      const tag = k.group ? `[组:${k.group}] ` : "";
+      const mCount = k.models?.length ? `${k.models.length} 模型规则` : "全部模型";
+      const aCount = k.accounts?.length ? ` · ${k.accounts.length} 账号规则` : "";
+      opt.textContent = `${tag}${k.name} (${mCount}${aCount}${k.quotas ? " · 开额度" : ""})`;
+      sel.appendChild(opt);
+    }
+    if (cur) sel.value = cur;
+  }
+
+  function renderBindKeyOptions() {
+    const sel = $("bind-key-id");
+    if (!sel) return;
+    sel.innerHTML = `<option value="">-- 选择现有网关 Key --</option>`;
+    const boundIds = new Set((state.members || []).map((m) => m.keyId).filter(Boolean));
+    for (const k of state.magpieKeys) {
+      if (k.lan || k.admin || k.readOnly || k.browser) continue;
+      if (String(k.name || "").startsWith("[portal-template] ")) continue;
+      const opt = document.createElement("option");
+      opt.value = k.id;
+      const boundNote = boundIds.has(k.id) ? " [已关联]" : "";
+      opt.textContent = `${k.name} (${k.masked || k.id}${k.group ? ` · 组:${k.group}` : ""})${boundNote}`;
+      sel.appendChild(opt);
+    }
+  }
+
+  function syncRawFromChips() {
+    $("tpl-models-raw").value = [...state.selectedModels].join("\n");
+    $("tpl-accounts-raw").value = [...state.selectedAccounts].join("\n");
+  }
+
+  function syncChipsFromRaw() {
+    state.selectedModels = new Set(parseLines($("tpl-models-raw").value));
+    state.selectedAccounts = new Set(parseLines($("tpl-accounts-raw").value));
+    renderModelPickers();
+    renderAccountGroupPickers();
+  }
+
+  function renderModelPickers() {
+    const provWrap = $("tpl-provider-chips");
+    const modelWrap = $("tpl-model-chips");
+    provWrap.innerHTML = "";
+    modelWrap.innerHTML = "";
+    const cat = state.modelsCatalog;
+    if (!cat) return;
+
+    const providers = new Map();
+    const groups = [];
+    for (const m of cat.models || []) {
+      if (m.group) {
+        groups.push(m);
+      } else if (m.provider) {
+        if (!providers.has(m.provider)) providers.set(m.provider, m.providerName || m.provider);
+      }
+    }
+    for (const p of cat.providers || []) {
+      if (p.provider && !providers.has(p.provider)) {
+        providers.set(p.provider, p.providerName || p.provider);
+      }
+    }
+
+    const addChip = (parent, value, label) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `chip${state.selectedModels.has(value) ? " selected" : ""}`;
+      btn.textContent = label;
+      btn.title = value;
+      btn.addEventListener("click", () => {
+        if (state.selectedModels.has(value)) state.selectedModels.delete(value);
+        else state.selectedModels.add(value);
+        syncRawFromChips();
+        renderModelPickers();
+      });
+      parent.appendChild(btn);
+    };
+
+    if (groups.length > 0) addChip(provWrap, "group/*", "全部路由组 (group/*)");
+    for (const [pid, pname] of providers.entries()) {
+      addChip(provWrap, `${pid}/*`, `${pname} (${pid}/*)`);
+    }
+    for (const g of groups) {
+      addChip(modelWrap, g.id, `路由组: ${g.name} (${g.id})`);
+    }
+  }
+
+  function renderAccountGroupPickers() {
+    const wrap = $("tpl-accgroup-chips");
+    wrap.innerHTML = "";
+    for (const ag of state.accountGroups || []) {
+      const excl = `!@${ag.id}`;
+      const incl = `@${ag.id}`;
+      const btnExcl = document.createElement("button");
+      btnExcl.type = "button";
+      btnExcl.className = `chip${state.selectedAccounts.has(excl) ? " danger-selected" : ""}`;
+      btnExcl.textContent = `排除账号组: ${ag.name || ag.id} (${excl})`;
+      btnExcl.addEventListener("click", () => {
+        if (state.selectedAccounts.has(excl)) state.selectedAccounts.delete(excl);
+        else {
+          state.selectedAccounts.delete(incl);
+          state.selectedAccounts.add(excl);
+        }
+        syncRawFromChips();
+        renderAccountGroupPickers();
+      });
+      wrap.appendChild(btnExcl);
+
+      const btnIncl = document.createElement("button");
+      btnIncl.type = "button";
+      btnIncl.className = `chip${state.selectedAccounts.has(incl) ? " selected" : ""}`;
+      btnIncl.textContent = `仅用账号组: ${ag.name || ag.id} (${incl})`;
+      btnIncl.addEventListener("click", () => {
+        if (state.selectedAccounts.has(incl)) state.selectedAccounts.delete(incl);
+        else {
+          state.selectedAccounts.delete(excl);
+          state.selectedAccounts.add(incl);
+        }
+        syncRawFromChips();
+        renderAccountGroupPickers();
+      });
+      wrap.appendChild(btnIncl);
+    }
+  }
+
+  function fillTemplateForm(spec) {
+    if (spec.name !== undefined) $("tpl-group-name").value = spec.name || "";
+    state.selectedModels = new Set(spec.models || []);
+    state.selectedAccounts = new Set(spec.accounts || []);
+    syncRawFromChips();
+    renderModelPickers();
+    renderAccountGroupPickers();
+    $("tpl-quotas").checked = spec.quotas !== false;
+    $("tpl-kinds").checked = Boolean(spec.kinds);
+    $("tpl-max-concurrency").value = String(spec.maxConcurrency || 0);
+    $("tpl-no-queue").checked = Boolean(spec.noQueue);
+    $("tpl-max-sessions").value = String(spec.maxSessions || 0);
+    if (spec.limit && spec.limit.period) {
+      $("tpl-limit-period").value = spec.limit.period;
+      $("tpl-limit-cost").value = spec.limit.cost ? String(spec.limit.cost) : "";
+      $("tpl-limit-tokens").value = spec.limit.tokens ? String(spec.limit.tokens) : "";
+      $("tpl-limit-cache-reads").checked = Boolean(spec.limit.cacheReads);
+    } else {
+      $("tpl-limit-period").value = "";
+      $("tpl-limit-cost").value = "";
+      $("tpl-limit-tokens").value = "";
+      $("tpl-limit-cache-reads").checked = false;
+    }
+  }
+
+  // --- Members ---
+  async function loadMembers() {
+    try {
+      const [mData, kData] = await Promise.all([
+        api("GET", "api/members"),
+        api("GET", "api/magpie/keys").catch(() => ({ keys: state.magpieKeys, groups: state.magpieGroups })),
+      ]);
+      state.members = mData.members || [];
+      if (kData.keys) state.magpieKeys = kData.keys;
+      if (kData.groups) state.magpieGroups = kData.groups;
+      renderBindKeyOptions();
+      renderMembersTable();
+    } catch (err) {
+      $("members-tbody").innerHTML = `<tr><td colspan="6" style="color:var(--danger);padding:16px;">${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  function statusBadge(m) {
+    if (m.status === "pending_approval") return `<span class="badge badge-warning">待审批</span>`;
+    if (m.status === "rejected") return `<span class="badge badge-danger">已拒绝</span>`;
+    if (m.status === "resigned") return `<span class="badge badge-danger">已离职</span>`;
+    if (m.status === "disabled" || m.live?.off) return `<span class="badge badge-danger">已停用</span>`;
+    if (m.keyId && m.live && !m.live.exists) return `<span class="badge badge-warning">Key 已删</span>`;
+    if (m.keyId) return `<span class="badge badge-success">运行中</span>`;
+    return `<span class="badge badge-neutral">未领取</span>`;
+  }
+
+  function renderMembersTable() {
+    const tbody = $("members-tbody");
+    const q = ($("member-search").value || "").trim().toLowerCase();
+    const filter = $("member-filter").value;
+    const rows = state.members.filter((m) => {
+      if (filter !== "all") {
+        if (filter === "disabled") {
+          if (m.status !== "disabled" && !m.live?.off) return false;
+        } else if (m.status !== filter) {
+          return false;
+        }
+      }
+      if (q) {
+        const hay = `${m.displayName} ${m.email} ${m.keyName} ${m.keyGroup} ${m.identityKey}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">无匹配成员记录</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = "";
+    for (const m of rows) {
+      const tr = document.createElement("tr");
+      const channels = m.authMethods.map((c) => {
+        if (c === "email") return `<span class="badge badge-accent">邮箱</span>`;
+        if (c === "feishu") return `<span class="badge badge-success">飞书</span>`;
+        return `<span class="badge badge-neutral">${esc(c)}</span>`;
+      }).join(" ");
+
+      const spend = m.live?.spend
+        ? `${fmtUsd(m.live.spend.day)} / ${fmtUsd(m.live.spend.month)}`
+        : "—";
+
+      const isOff = m.status === "disabled" || m.status === "resigned" || m.live?.off;
+      const groupOptions = state.magpieGroups
+        .map((g) => `<option value="${esc(g.name)}"${g.name === m.keyGroup ? " selected" : ""}>${esc(g.name)}</option>`)
+        .join("");
+
+      tr.innerHTML = `
+        <td>
+          <div><strong>${esc(m.displayName || "—")}</strong></div>
+          <div class="muted-xs mono">${esc(m.email || m.identityKey)}</div>
+        </td>
+        <td>${channels || "—"}</td>
+        <td>
+          <div>${esc(m.keyName || "未分配")}</div>
+          <div class="muted-xs mono">${esc(m.keyMasked || "")}</div>
+        </td>
+        <td>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            ${statusBadge(m)}
+            ${m.keyId && state.magpieGroups.length
+              ? `<select class="member-group-sel" style="width:auto;padding:2px 6px;font-size:11.5px;"><option value="">无分组</option>${groupOptions}</select>`
+              : `<span class="muted-xs">${esc(m.keyGroup || "无分组")}</span>`}
+          </div>
+          <div class="muted-xs" style="margin-top:3px;">领取：${fmtTime(m.claimedAt)}</div>
+        </td>
+        <td class="mono">${esc(spend)}</td>
+        <td>
+          <div class="actions-bar" style="margin-top:0;gap:5px;">
+            ${m.status === "pending_approval" ? `
+              <button type="button" class="btn btn-primary btn-xs" data-act="approve">批准</button>
+              <button type="button" class="btn btn-danger-soft btn-xs" data-act="reject">拒绝</button>
+            ` : ""}
+            ${m.keyId ? `
+              <button type="button" class="btn btn-secondary btn-xs" data-act="toggle">${isOff ? "启用" : "停用"}</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-act="rotate">重置 Key</button>
+            ` : ""}
+            <button type="button" class="btn btn-danger-soft btn-xs" data-act="remove">移除</button>
+          </div>
+        </td>
+      `;
+
+      tr.querySelector(".member-group-sel")?.addEventListener("change", async (ev) => {
+        const nextGroup = ev.target.value;
+        try {
+          await api("POST", `api/members/${m.id}/group`, { group: nextGroup });
+          showToast(`已将 ${m.email || m.displayName} 切换至分组「${nextGroup || "无"}」`);
+          await loadMembers();
+        } catch (err) {
+          showToast(err.message);
+          await loadMembers();
+        }
+      });
+
+      tr.querySelector('[data-act="approve"]')?.addEventListener("click", async () => {
+        try {
+          await api("POST", `api/members/${m.id}/approve`, { mintNow: false });
+          showToast(`已批准 ${m.email || m.displayName}，员工可立即在门户领取 Key`);
+          await Promise.all([loadMembers(), loadOverview()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      tr.querySelector('[data-act="reject"]')?.addEventListener("click", async () => {
+        if (!(await confirmModal("拒绝申请", `确认拒绝 ${m.email || m.displayName} 的 Key 申请？`, "确认拒绝", true))) return;
+        try {
+          await api("POST", `api/members/${m.id}/reject`, {});
+          showToast("已拒绝申请");
+          await Promise.all([loadMembers(), loadOverview()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      tr.querySelector('[data-act="toggle"]')?.addEventListener("click", async () => {
+        const nextOn = Boolean(isOff);
+        try {
+          await api("POST", `api/members/${m.id}/toggle`, { enabled: nextOn });
+          showToast(nextOn ? "已启用该成员 Key" : "已停用该成员 Key");
+          await Promise.all([loadMembers(), loadOverview()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      tr.querySelector('[data-act="rotate"]')?.addEventListener("click", async () => {
+        if (!(await confirmModal("管理员重置 Key", `重置后 ${m.email || m.displayName} 的旧密钥将立即失效，确定继续？`, "确认重置", true))) return;
+        try {
+          const r = await api("POST", `api/members/${m.id}/rotate`, {});
+          showSecretModal(`已重置 ${m.displayName || m.email} 的密钥`, r.secret, "旧密钥已失效。请复制新密钥发送给该成员（仅显示一次）。");
+          await loadMembers();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      tr.querySelector('[data-act="remove"]')?.addEventListener("click", () => {
+        showModal({
+          title: `移除成员：${m.displayName || m.email}`,
+          html: `<p style="margin:0;">请选择仅解除门户台账关联（保留 Magpie 中的原网关 Key），或同时删除 Magpie 中的网关 Key。</p>`,
+          actions: [
+            { label: "取消", cls: "btn-secondary", onClick: () => {} },
+            {
+              label: "仅解绑台账",
+              cls: "btn-secondary",
+              onClick: async () => {
+                try {
+                  await api("POST", `api/members/${m.id}/remove`, { deleteMagpieKey: false });
+                  showToast("已解除台账绑定");
+                  await Promise.all([loadMembers(), loadOverview()]);
+                } catch (err) { showToast(err.message); }
+              },
+            },
+            ...(m.keyId ? [{
+              label: "同时删除 Magpie Key",
+              cls: "btn-danger",
+              onClick: async () => {
+                try {
+                  await api("POST", `api/members/${m.id}/remove`, { deleteMagpieKey: true });
+                  showToast("已删除成员及 Magpie 网关 Key");
+                  await Promise.all([loadMembers(), loadOverview()]);
+                } catch (err) { showToast(err.message); }
+              },
+            }] : []),
+          ],
+        });
+      });
+
+      tbody.appendChild(tr);
+    }
+  }
+
+  // --- Audits ---
+  async function loadAudits() {
+    try {
+      const data = await api("GET", "api/audits?limit=200");
+      state.audits = data.audits || [];
+      const tbody = $("audits-tbody");
+      if (!state.audits.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">暂无审计日志</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = state.audits.map((a) => `
+        <tr>
+          <td class="mono muted-xs">${fmtTime(a.created_at)}</td>
+          <td class="mono">${esc(a.actor)}</td>
+          <td><span class="badge badge-neutral">${esc(a.action)}</span></td>
+          <td class="mono">${esc(a.target || "—")}</td>
+          <td>${a.ok ? `<span class="badge badge-success">成功</span>` : `<span class="badge badge-danger">失败</span>`}</td>
+          <td class="muted-xs mono">${esc([a.ip, a.detail].filter(Boolean).join(" · ") || "—")}</td>
+        </tr>
+      `).join("");
+    } catch (err) {
+      $("audits-tbody").innerHTML = `<tr><td colspan="6" style="color:var(--danger);padding:16px;">${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  // --- Event wiring ---
+  function bindEvents() {
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.addEventListener("click", () => switchTab(b.dataset.tab));
+    });
+
+    $("btn-theme").addEventListener("click", () => {
+      applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+    });
+
+    $("btn-refresh").addEventListener("click", () => {
+      loadOverview();
+      if (state.activeTab === "groups") loadGroupsAndModels();
+      if (state.activeTab === "members") loadMembers();
+      if (state.activeTab === "audits") loadAudits();
+    });
+
+    $("btn-copy-caddy").addEventListener("click", () => copyText($("rt-caddy-snippet").textContent));
+    $("btn-copy-redirect-overview").addEventListener("click", () => copyText($("rt-redirect-uri").textContent));
+    $("btn-copy-redirect").addEventListener("click", () => copyText($("rt-redirect-uri").textContent));
+
+    $("btn-test-magpie").addEventListener("click", async () => {
+      const msg = $("overview-save-msg");
+      msg.textContent = "正在测试 Magpie 管理接口…";
+      try {
+        const r = await api("POST", "api/test-magpie", {
+          magpieGatewayUrl: $("cfg-gateway-url").value.trim(),
+          adminKey: $("cfg-admin-key").value.trim(),
+        });
+        msg.textContent = `连接成功：共 ${r.keyCount} 把 Key，${r.groupCount} 个分组`;
+        showToast("Magpie 管理连接测试成功");
+      } catch (err) {
+        msg.textContent = `连接失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-save-overview").addEventListener("click", async () => {
+      const msg = $("overview-save-msg");
+      msg.textContent = "保存中…";
+      try {
+        const patch = {
+          magpieGatewayUrl: $("cfg-gateway-url").value.trim(),
+          portalTitle: $("cfg-portal-title").value.trim(),
+          portalSubtitle: $("cfg-portal-subtitle").value.trim(),
+          keyNameTemplate: $("cfg-key-name-tpl").value.trim(),
+          portalPublicUrl: $("cfg-portal-public-url").value.trim(),
+          gatewayPublicUrl: $("cfg-gateway-public-url").value.trim(),
+          hubPublicUrl: $("cfg-hub-public-url").value.trim(),
+          allowSelfRotate: $("cfg-allow-self-rotate").checked,
+          showTemplateSummary: $("cfg-show-template-summary").checked,
+          trustProxy: $("cfg-trust-proxy").checked,
+        };
+        const newKey = $("cfg-admin-key").value.trim();
+        if (newKey) patch.adminKey = newKey;
+        await api("POST", "api/config", patch);
+        msg.textContent = "已保存";
+        showToast("基础设置已保存");
+        await loadOverview();
+      } catch (err) {
+        msg.textContent = `保存失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    // Groups tab
+    $("btn-reload-groups").addEventListener("click", () => loadGroupsAndModels());
+    $("tpl-models-raw").addEventListener("input", () => syncChipsFromRaw());
+    $("tpl-accounts-raw").addEventListener("input", () => syncChipsFromRaw());
+
+    $("btn-load-from-key").addEventListener("click", () => {
+      const id = $("tpl-clone-source").value;
+      const k = state.magpieKeys.find((x) => x.id === id);
+      if (!k) { showToast("请先选择一把现有网关 Key"); return; }
+      fillTemplateForm({
+        name: $("tpl-group-name").value.trim() || k.group || "员工默认组",
+        models: k.models || [],
+        accounts: k.accounts || [],
+        quotas: Boolean(k.quotas),
+        kinds: Boolean(k.kinds),
+        maxConcurrency: k.maxConcurrency || 0,
+        noQueue: Boolean(k.noQueue),
+        maxSessions: k.maxSessions || 0,
+        limit: k.limit || null,
+      });
+      showToast(`已从「${k.name}」载入全部权限模板`);
+    });
+
+    $("btn-clear-group-form").addEventListener("click", () => {
+      fillTemplateForm({ name: "", models: [], accounts: [], quotas: true, kinds: false, maxConcurrency: 0, maxSessions: 0, limit: null });
+    });
+
+    $("btn-save-group").addEventListener("click", async () => {
+      const msg = $("group-save-msg");
+      const name = $("tpl-group-name").value.trim();
+      if (!name) { showToast("请填写分组名称"); return; }
+      const period = $("tpl-limit-period").value;
+      const cost = Number($("tpl-limit-cost").value || 0);
+      const tokens = Number($("tpl-limit-tokens").value || 0);
+      const limit = period && (cost > 0 || tokens > 0)
+        ? { period, cost: cost > 0 ? cost : 0, tokens: tokens > 0 ? Math.round(tokens) : 0, cacheReads: $("tpl-limit-cache-reads").checked }
+        : null;
+
+      msg.textContent = "正在写入 Magpie…";
+      try {
+        await api("POST", "api/groups/upsert", {
+          name,
+          models: parseLines($("tpl-models-raw").value),
+          accounts: parseLines($("tpl-accounts-raw").value),
+          quotas: $("tpl-quotas").checked,
+          kinds: $("tpl-kinds").checked,
+          maxConcurrency: Number($("tpl-max-concurrency").value || 0),
+          noQueue: $("tpl-no-queue").checked,
+          maxSessions: Number($("tpl-max-sessions").value || 0),
+          limit,
+          setAsDefault: $("tpl-set-default").checked,
+          ensureAnchor: true,
+        });
+        msg.textContent = `分组「${name}」已保存并同步到 Magpie`;
+        showToast(`模板分组「${name}」已保存`);
+        await Promise.all([loadOverview(), loadGroupsAndModels()]);
+      } catch (err) {
+        msg.textContent = `保存失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    // Members tab
+    $("btn-reload-members").addEventListener("click", () => loadMembers());
+    $("member-search").addEventListener("input", () => renderMembersTable());
+    $("member-filter").addEventListener("change", () => renderMembersTable());
+    $("btn-open-bind").addEventListener("click", () => { $("bind-panel").hidden = !$("bind-panel").hidden; });
+    $("btn-close-bind").addEventListener("click", () => { $("bind-panel").hidden = true; });
+    $("btn-do-bind").addEventListener("click", async () => {
+      const msg = $("bind-msg");
+      msg.textContent = "关联中…";
+      try {
+        await api("POST", "api/members/bind", {
+          email: $("bind-email").value.trim(),
+          displayName: $("bind-name").value.trim(),
+          keyId: $("bind-key-id").value,
+        });
+        $("bind-email").value = "";
+        $("bind-name").value = "";
+        $("bind-key-id").value = "";
+        msg.textContent = "已关联";
+        showToast("已将现有网关 Key 关联至该邮箱");
+        await Promise.all([loadMembers(), loadOverview()]);
+      } catch (err) {
+        msg.textContent = err.message;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-feishu-sync").addEventListener("click", async () => {
+      const autoOff = $("cfg-feishu-auto-disable").checked;
+      const ok = await confirmModal(
+        "执行飞书离职巡检",
+        autoOff
+          ? "将调用飞书通讯录接口核查已绑定飞书的成员状态，若发现已离职或已冻结将自动停用其 Magpie 网关 Key。是否继续？"
+          : "将调用飞书通讯录接口核查已绑定飞书的成员状态（当前未勾选自动停用，仅标记状态）。是否继续？",
+        "开始巡检",
+      );
+      if (!ok) return;
+      try {
+        const r = await api("POST", "api/feishu/sync-offboarding", { disableResigned: autoOff });
+        const resigned = (r.results || []).filter((x) => x.resigned).length;
+        const disabled = (r.results || []).filter((x) => x.disabledKey).length;
+        showToast(`巡检完成：检查 ${r.checked} 人，异常/离职 ${resigned} 人，已停用 ${disabled} 把 Key`);
+        await Promise.all([loadMembers(), loadOverview()]);
+      } catch (err) {
+        showToast(`巡检失败：${err.message}`);
+      }
+    });
+
+    // Channels tab
+    $("smtp-preset").addEventListener("change", (ev) => {
+      const presets = {
+        ssl465: { port: 465, security: "smtps" },
+        tls587: { port: 587, security: "starttls" },
+        feishu: { host: "smtp.feishu.cn", port: 465, security: "smtps" },
+        exmail: { host: "smtp.exmail.qq.com", port: 465, security: "smtps" },
+        aliyun: { host: "smtp.qiye.aliyun.com", port: 465, security: "smtps" },
+        office365: { host: "smtp.office365.com", port: 587, security: "starttls" },
+        resend: { host: "smtp.resend.com", port: 465, security: "smtps" },
+      };
+      const p = presets[ev.target.value];
+      if (!p) return;
+      if (p.host) $("cfg-smtp-host").value = p.host;
+      $("cfg-smtp-port").value = String(p.port);
+      $("cfg-smtp-security").value = p.security;
+    });
+
+    $("btn-test-smtp").addEventListener("click", async () => {
+      const to = $("smtp-test-to").value.trim();
+      const msg = $("smtp-test-msg");
+      if (!to) { showToast("请输入测试收件人邮箱"); return; }
+      msg.textContent = "正在连接 SMTP 服务器发送测试邮件…";
+      try {
+        const smtp = {
+          host: $("cfg-smtp-host").value.trim(),
+          port: Number($("cfg-smtp-port").value || 465),
+          security: $("cfg-smtp-security").value,
+          user: $("cfg-smtp-user").value.trim(),
+          fromName: $("cfg-smtp-from-name").value.trim(),
+          fromAddress: $("cfg-smtp-from-addr").value.trim(),
+          rejectUnauthorized: $("cfg-smtp-reject-unauth").checked,
+        };
+        if ($("cfg-smtp-pass").value) smtp.pass = $("cfg-smtp-pass").value;
+        await api("POST", "api/test-smtp", { to, smtp });
+        msg.textContent = `测试邮件已成功投递至 ${to}`;
+        showToast("SMTP 测试邮件发送成功");
+      } catch (err) {
+        msg.textContent = `发送失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-test-feishu").addEventListener("click", async () => {
+      const hint = $("hint-feishu-secret");
+      try {
+        const feishu = {
+          platform: $("cfg-feishu-platform").value,
+          appId: $("cfg-feishu-appid").value.trim(),
+        };
+        if ($("cfg-feishu-secret").value.trim()) feishu.appSecret = $("cfg-feishu-secret").value.trim();
+        const r = await api("POST", "api/test-feishu", { feishu });
+        hint.textContent = `飞书凭证验证成功（tenant_access_token 有效 ${r.expire}s）`;
+        showToast("飞书凭证测试成功");
+      } catch (err) {
+        hint.textContent = `验证失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-save-channels").addEventListener("click", async () => {
+      const msg = $("channels-save-msg");
+      msg.textContent = "保存中…";
+      try {
+        const smtp = {
+          host: $("cfg-smtp-host").value.trim(),
+          port: Number($("cfg-smtp-port").value || 465),
+          security: $("cfg-smtp-security").value,
+          user: $("cfg-smtp-user").value.trim(),
+          fromName: $("cfg-smtp-from-name").value.trim(),
+          fromAddress: $("cfg-smtp-from-addr").value.trim(),
+          rejectUnauthorized: $("cfg-smtp-reject-unauth").checked,
+        };
+        if ($("cfg-smtp-pass").value) smtp.pass = $("cfg-smtp-pass").value;
+
+        const feishu = {
+          enabled: $("cfg-feishu-enabled").checked,
+          platform: $("cfg-feishu-platform").value,
+          appId: $("cfg-feishu-appid").value.trim(),
+          redirectUri: $("cfg-feishu-redirect").value.trim(),
+          allowedTenantKeys: parseLines($("cfg-feishu-tenants").value),
+          requireEmailDomain: $("cfg-feishu-req-email").checked,
+          oauthScopes: $("cfg-feishu-scopes").value.trim(),
+          autoDisableOnResign: $("cfg-feishu-auto-disable").checked,
+        };
+        if ($("cfg-feishu-secret").value.trim()) feishu.appSecret = $("cfg-feishu-secret").value.trim();
+
+        await api("POST", "api/config", {
+          approvalRequired: $("cfg-approval-required").checked,
+          registration: {
+            allowedDomains: parseLines($("cfg-allowed-domains").value),
+            extraAllowedEmails: parseLines($("cfg-extra-emails").value),
+            blockedEmails: parseLines($("cfg-blocked-emails").value),
+            rejectPlusAlias: $("cfg-reject-plus").checked,
+          },
+          email: {
+            enabled: $("cfg-email-enabled").checked,
+            otpTtlSec: Number($("cfg-otp-ttl").value || 600),
+            cooldownSec: Number($("cfg-otp-cooldown").value || 60),
+            maxPerEmailHour: Number($("cfg-otp-hour-email").value || 5),
+            smtp,
+          },
+          feishu,
+        });
+        msg.textContent = "全部通道与准入配置已保存";
+        showToast("通道配置已保存");
+        await loadOverview();
+      } catch (err) {
+        msg.textContent = `保存失败：${err.message}`;
+        showToast(err.message);
+      }
+    });
+
+    $("btn-reload-audits").addEventListener("click", () => loadAudits());
+  }
+
+  initTheme();
+  bindEvents();
+  loadOverview();
+})();

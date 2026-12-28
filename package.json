@@ -1,0 +1,73 @@
+{
+  "name": "magpie-key-portal",
+  "version": "0.1.0",
+  "description": "Magpie page plugin & self-service portal for company email OTP and Feishu/Lark OAuth gateway key registration, synced with Magpie Key Groups.",
+  "type": "module",
+  "main": "./index.mjs",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "gateway-keys",
+    "feishu",
+    "lark",
+    "oauth",
+    "smtp",
+    "self-service"
+  ],
+  "files": [
+    "index.mjs",
+    "lib",
+    "page",
+    "ui",
+    "server",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node server/cli.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Boomboomdunce/magpie-key-portal.git"
+  },
+  "homepage": "https://github.com/Boomboomdunce/magpie-key-portal#readme",
+  "bugs": {
+    "url": "https://github.com/Boomboomdunce/magpie-key-portal/issues"
+  },
+  "magpie": {
+    "name": "密钥门户",
+    "summary": {
+      "zh": "企业邮箱验证码（SMTP 465/587）与飞书 OAuth 自助领取 Magpie 网关 Key，支持可视化模板分组权限管理、成员台账、审批与离职同步。",
+      "en": "Self-service gateway key registration via company email OTP (SMTP 465/587) and Feishu/Lark OAuth, integrated with Magpie Key Groups and admin dashboard."
+    },
+    "page": {
+      "title": "Key Portal",
+      "titles": {
+        "en": "Key Portal",
+        "zh": "密钥门户",
+        "zh-TW": "金鑰入口"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3496,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3496,
+      "portalPort": 3497,
+      "portalPrefix": "/_register",
+      "gatewayUrl": "http://127.0.0.1:3425"
+    },
+    "icon": "page/icon.svg"
+  },
+  "icon": "page/icon.svg"
+}

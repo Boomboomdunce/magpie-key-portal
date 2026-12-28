@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>自助领取网关 Key · Magpie Key Portal</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="portal-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="icon.svg" alt="">
+        <div>
+          <h1 class="brand-title" id="nav-title">Magpie 团队密钥门户</h1>
+          <p class="brand-sub" id="nav-sub">自助身份验证与网关 Key 管理</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a id="nav-hub-link" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener" hidden>查看模型额度</a>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-logout" hidden>退出登录</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-theme">浅色</button>
+      </div>
+    </header>
+
+    <main class="portal-main">
+      <div class="portal-wrap">
+        <div class="portal-hero">
+          <img src="icon.svg" alt="">
+          <h1 id="hero-title">Magpie 团队密钥门户</h1>
+          <p id="hero-sub">使用公司邮箱或飞书验证身份，自助领取与重置个人网关 Key</p>
+        </div>
+
+        <div id="portal-alert" class="banner banner-warning" hidden></div>
+
+        <!-- VIEW 1: LOGIN -->
+        <section id="view-login" class="card" hidden>
+          <div id="domain-hint" class="banner banner-info" hidden></div>
+
+          <div id="feishu-box" hidden>
+            <button type="button" class="btn btn-feishu btn-full" id="btn-feishu-login">
+              使用飞书一键登录
+            </button>
+          </div>
+
+          <div id="channel-divider" class="divider" hidden>或使用公司邮箱验证码登录</div>
+
+          <div id="email-box" hidden>
+            <div class="field">
+              <label for="login-email">公司邮箱地址</label>
+              <div class="input-inline">
+                <input type="email" id="login-email" placeholder="name@company.com" autocomplete="email">
+                <button type="button" class="btn btn-secondary" id="btn-send-code">获取验证码</button>
+              </div>
+              <div class="hint" id="send-hint"></div>
+            </div>
+
+            <div class="field">
+              <label for="login-code">6 位一次性验证码</label>
+              <input type="text" id="login-code" class="otp-input" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code">
+            </div>
+
+            <button type="button" class="btn btn-primary btn-full" id="btn-verify-code">验证并登录</button>
+          </div>
+
+          <div id="no-channels-box" class="banner banner-warning" style="margin:0;" hidden>
+            <div>管理员尚未开启任何登录通道，请联系团队管理员完成邮箱 SMTP 或飞书 OAuth 配置。</div>
+          </div>
+
+          <p id="login-error" class="muted-sm" style="color:var(--danger);margin:12px 0 0;" hidden></p>
+        </section>
+
+        <!-- VIEW 2: AUTHENTICATED DASHBOARD -->
+        <section id="view-dashboard" hidden>
+          <div class="card">
+            <div class="card-head" style="margin-bottom:10px;">
+              <div>
+                <h2 class="card-title" id="user-greeting">欢迎</h2>
+                <p class="card-desc mono" id="user-email"></p>
+              </div>
+              <div id="user-badges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+            </div>
+
+            <!-- Freshly minted / rotated one-time key reveal -->
+            <div id="secret-reveal" hidden>
+              <div class="banner banner-warning">
+                <div><strong>请立即复制保存完整密钥！</strong> 出于安全原则，刷新或关闭页面后将不再显示完整明文；遗失只能点击「重新生成 Key」。</div>
+              </div>
+              <div class="secret-box" id="revealed-secret"></div>
+              <div class="actions-bar" style="margin-top:8px;margin-bottom:14px;">
+                <button type="button" class="btn btn-primary" id="btn-copy-secret">一键复制完整密钥</button>
+                <button type="button" class="btn btn-secondary" id="btn-dismiss-secret">我已妥善保存</button>
+              </div>
+            </div>
+
+            <!-- Case A: Unclaimed -->
+            <div id="state-unclaimed" hidden>
+              <div id="template-preview" class="info-grid" hidden></div>
+              <p class="muted-sm" id="claim-desc" style="margin:10px 0 14px;">
+                每位成员对应一把专属个人网关 Key，自动继承团队默认分组权限。
+              </p>
+              <button type="button" class="btn btn-primary btn-full" id="btn-claim">立即领取我的网关 Key</button>
+            </div>
+
+            <!-- Case B: Pending approval -->
+            <div id="state-pending" hidden>
+              <div class="banner banner-info">
+                <div>
+                  <strong>领取申请已提交，等待管理员审批。</strong><br>
+                  审批通过后刷新本页面即可领取您的专属网关 Key。
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-full" id="btn-refresh-status">刷新审批状态</button>
+            </div>
+
+            <!-- Case C: Rejected / Disabled / Resigned -->
+            <div id="state-blocked" hidden>
+              <div class="banner banner-danger" id="blocked-banner"></div>
+            </div>
+
+            <!-- Case D: Active Key Summary -->
+            <div id="state-active" hidden>
+              <div class="info-grid">
+                <div class="info-item">
+                  <div class="info-item-label">密钥名称</div>
+                  <div class="info-item-val" id="key-name">—</div>
+                </div>
+                <div class="info-item">
+                  <div class="info-item-label">当前状态 / 分组</div>
+                  <div class="info-item-val" id="key-status-group">—</div>
+                </div>
+                <div class="info-item">
+                  <div class="info-item-label">密钥掩码</div>
+                  <div class="info-item-val mono" id="key-masked">—</div>
+                </div>
+                <div class="info-item">
+                  <div class="info-item-label">今日 / 本月消费</div>
+                  <div class="info-item-val mono" id="key-spend">—</div>
+                </div>
+              </div>
+
+              <div class="actions-bar" id="active-actions">
+                <button type="button" class="btn btn-secondary" id="btn-rotate">重新生成 Key（重置密钥）</button>
+                <button type="button" class="btn btn-ghost" id="btn-refresh-active">刷新状态</button>
+              </div>
+            </div>
+
+            <p id="dash-error" class="muted-sm" style="color:var(--danger);margin:12px 0 0;" hidden></p>
+          </div>
+
+          <!-- Onboarding / Setup Guide -->
+          <div class="card" id="guide-card" hidden>
+            <div class="card-head" style="margin-bottom:10px;">
+              <div>
+                <h2 class="card-title">客户端接入指南</h2>
+                <p class="card-desc">在本地 Magpie 中添加「Remote Magpie」或在 AI 客户端中填入下方地址与您的个人 Key。</p>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Remote Magpie 接入地址</label>
+              <div class="input-inline">
+                <div class="code-box" id="guide-gw-url" style="flex:1;"></div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-gw">复制</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>OpenAI / Anthropic 兼容 Base URL</label>
+              <div class="input-inline">
+                <div class="code-box" id="guide-v1-url" style="flex:1;"></div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-v1">复制</button>
+              </div>
+            </div>
+
+            <div id="guide-hub-row" class="actions-bar" hidden>
+              <a id="guide-hub-btn" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener">打开 Remote Hub 查看可用模型与实时额度 →</a>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Confirm modal -->
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <h3 class="modal-title" id="modal-title">确认</h3>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-actions" id="modal-actions"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="portal.js"></script>
+</body>
+</html>

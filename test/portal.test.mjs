@@ -275,16 +275,47 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
       assert.equal(r.status, 404, `portal must not expose ${p}`);
     }
 
-    // 2. Admin port accepts Magpie Web sandbox Origin: null, rejects cross-site Origin
-    const sandboxRes = await fetch(`${adminBase}/api/overview`, { headers: { Origin: "null" } });
+    // 2. Admin port: sandbox Origin: null requires per-page token, sends CORS headers, supports OPTIONS & HEAD; rejects cross-site Origin
+    const headPortal = await fetch(`${portalBase}/`, { method: "HEAD" });
+    assert.equal(headPortal.status, 200);
+    const headAdmin = await fetch(`${adminBase}/healthz`, { method: "HEAD" });
+    assert.equal(headAdmin.status, 200);
+
+    const noTokSandbox = await fetch(`${adminBase}/api/overview`, { headers: { Origin: "null" } });
+    assert.equal(noTokSandbox.status, 401);
+
+    const preflightRes = await fetch(`${adminBase}/api/config`, {
+      method: "OPTIONS",
+      headers: { Origin: "null", "Access-Control-Request-Method": "POST" },
+    });
+    assert.equal(preflightRes.status, 204);
+    assert.equal(preflightRes.headers.get("access-control-allow-origin"), "null");
+
+    const adminHtml = await (await fetch(`${adminBase}/`)).text();
+    const tokenMatch = adminHtml.match(/name="portal-admin-token" content="([a-f0-9]+)"/);
+    assert.ok(tokenMatch, "admin.html must contain portal-admin-token meta");
+    const adminPageToken = tokenMatch[1];
+
+    const sandboxRes = await fetch(`${adminBase}/api/overview`, {
+      headers: { Origin: "null", "X-Portal-Admin-Token": adminPageToken },
+    });
     assert.equal(sandboxRes.status, 200);
-    const evilOriginRes = await fetch(`${adminBase}/api/overview`, { headers: { Origin: "https://evil.example" } });
+    assert.equal(sandboxRes.headers.get("access-control-allow-origin"), "null");
+
+    const evilOriginRes = await fetch(`${adminBase}/api/overview`, {
+      headers: { Origin: "https://evil.example", "X-Portal-Admin-Token": adminPageToken },
+    });
     assert.equal(evilOriginRes.status, 403);
+
+    const adminJsonHeaders = {
+      "Content-Type": "application/json",
+      "X-Portal-Admin-Token": adminPageToken,
+    };
 
     // 3. Configure domains, SMTP, and Feishu via Admin API — verify secrets never leak back
     const cfgRes = await fetch(`${adminBase}/api/config`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({
         portalPublicUrl: portalBase,
         gatewayPublicUrl: "https://gw.company.test",
@@ -382,7 +413,7 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     // 6. Admin creates Template Group (with disabled anchor key) & sets as default
     const grpRes = await fetch(`${adminBase}/api/groups/upsert`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({
         name: "员工默认组",
         models: ["zai/*", "deepseek/*", "group/gemini-4-neon"],
@@ -470,7 +501,7 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
 
     const disableRes = await fetch(`${adminBase}/api/members/${mergedMember.id}/toggle`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({ enabled: false }),
     });
     assert.equal(disableRes.status, 200);
@@ -486,7 +517,7 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     // Re-enable Alice, then test Feishu Offboarding Sync automatically disables her key
     await fetch(`${adminBase}/api/members/${mergedMember.id}/toggle`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({ enabled: true }),
     });
     assert.equal(mockMagpie.keys.find((k) => k.id === aliceKeyId).off, false);
@@ -494,7 +525,7 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     mockFeishu.setResigned("ou_alice", true);
     const syncRes = await fetch(`${adminBase}/api/feishu/sync-offboarding`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({ disableResigned: true }),
     });
     assert.equal(syncRes.status, 200);
@@ -506,7 +537,7 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     // 10. Admin binds existing Bob key -> Bob sees existing key, cannot mint duplicate
     const bindRes = await fetch(`${adminBase}/api/members/bind`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({ email: "bob@company.test", displayName: "Bob", keyId: "existing01" }),
     });
     assert.equal(bindRes.status, 200);
@@ -516,7 +547,7 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     // 11. Approval workflow test for Carol
     await fetch(`${adminBase}/api/config`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({ approvalRequired: true }),
     });
     await fetch(`${portalBase}/api/email/send-code`, {
@@ -544,7 +575,7 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     const carolRow = runtime.db.getMemberByEmail("carol@company.test");
     await fetch(`${adminBase}/api/members/${carolRow.id}/approve`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminJsonHeaders,
       body: JSON.stringify({ mintNow: false }),
     });
     const carolClaim = await fetch(`${portalBase}/api/key/claim`, {

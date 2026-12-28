@@ -120,8 +120,13 @@
     });
   }
 
+  const ADMIN_TOKEN =
+    document.querySelector('meta[name="portal-admin-token"]')?.getAttribute("content") || "";
+
   async function api(method, path, body) {
-    const opts = { method, headers: { Accept: "application/json" } };
+    const headers = { Accept: "application/json" };
+    if (ADMIN_TOKEN) headers["X-Portal-Admin-Token"] = ADMIN_TOKEN;
+    const opts = { method, headers };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);

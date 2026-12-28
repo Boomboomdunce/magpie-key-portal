@@ -7,10 +7,11 @@
 - **双端口物理隔离**：
   - **管理后台（默认 `127.0.0.1:3496`）**：通过 `magpie.page.service` 挂载在 Magpie Web 侧边栏内，复用 Magpie 自身管理员鉴权，仅允许本机 loopback / Magpie Web 沙箱访问。
   - **员工自助门户（默认 `127.0.0.1:3497`，前缀 `/_register`）**：供 Caddy / Nginx 反代到公网，代码层面完全不挂载任何管理接口。
-- **双通道统一身份防重复发 Key**：
+- **双通道统一身份 + 外部邮箱审批 + 1 人多 Key**：
   - **企业邮箱验证码**：原生零依赖 SMTP 客户端，支持 **SMTPS (465)** 与 **STARTTLS (587)**、`AUTH PLAIN` / `AUTH LOGIN`、内置测试发信、精确域名白名单、禁止 `+` 子地址别名、分邮箱与分 IP 限流。
-  - **飞书 / Lark OAuth**：遵循最新 OAuth v3 (`accounts.feishu.cn/oauth/v3/token`) + PKCE `S256`、`state` Cookie 绑定、企业邮箱 (`enterprise_email` / `email`) 与租户 ID (`tenant_key`) 校验、通讯录离职/冻结巡检自动停用 Key。
-  - 同一企业邮箱无论通过邮箱还是飞书登录，均合并到同一成员与同一把 Key。
+  - **外部邮箱自动转审批**：可配置「内部域名 / 飞书免审直通 + 外部邮箱验证后自动进人工审批」，管理员审批时可为外部人员指定单独的模板分组（如外部访客组）与个人 Key 上限。
+  - **飞书 / Lark OAuth**：遵循最新 OAuth v3 (`accounts.feishu.cn/oauth/v3/token`) + PKCE `S256`、`state` Cookie 绑定、企业邮箱 (`enterprise_email` / `email`) 与租户 ID (`tenant_key`) 校验、通讯录离职/冻结巡检自动停用该成员名下**全部** Key。
+  - **1 人多 Key 配额管理**：支持全局默认每人最多 Key 数 + 后台按个人调高配额；员工可在门户按用途标签自助创建多把 Key（如 `name-lyq`）并逐把重置；管理员可将多把存量 Key 归集到同一成员名下。
 - **与 Magpie 原生 Key Groups 深度集成**：
   - 仅调用 Magpie 官方本机 Management API (`/v1/magpie/admin/gateway-keys/*`)，不直接改写 `caller-keys.json`。
   - 支持在 Web 管理页 **一键参考现有网关 Key 克隆权限**，可视化配置模型、账号组排除（如 `!@claude`）、额度查询 (`quotas`)、预算上限、并发/会话上限，并以停用锚点 Key (`[portal-template] <分组名>`) 持久化同步全组权限。

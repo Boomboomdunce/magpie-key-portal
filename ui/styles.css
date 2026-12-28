@@ -533,6 +533,67 @@ tr:hover td { background: rgba(128, 128, 128, 0.04); }
 .info-item-label { font-size: 11.5px; color: var(--muted); }
 .info-item-val { font-size: 13.5px; font-weight: 600; margin-top: 2px; word-break: break-word; }
 
+/* Multi-key cards (Public Portal & Admin Ledger) */
+.key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.key-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+.key-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.key-card-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  word-break: break-word;
+}
+.key-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.add-key-box {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.admin-key-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.admin-key-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.admin-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 @media (max-width: 680px) {
   .grid-2 { grid-template-columns: 1fr; }
   .container { padding: 14px; }

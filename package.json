@@ -1,6 +1,6 @@
 {
   "name": "magpie-key-portal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Magpie page plugin & self-service portal for company email OTP and Feishu/Lark OAuth gateway key registration, synced with Magpie Key Groups.",
   "type": "module",
   "main": "./index.mjs",

@@ -185,6 +185,7 @@ function startMockFeishuForPortal() {
   ]);
   const codeToUser = new Map([
     ["code_alice", { open_id: "ou_alice", union_id: "on_alice", tenant_key: "corp_ok", name: "Alice Lin", enterprise_email: "alice@company.test" }],
+    ["code_no_email", { open_id: "ou_noemail", union_id: "on_noemail", tenant_key: "corp_ok", name: "NoEmail Staff", enterprise_email: "", email: "" }],
     ["code_wrong_tenant", { open_id: "ou_outsider", union_id: "on_outsider", tenant_key: "corp_evil", name: "Outsider", enterprise_email: "out@company.test" }],
   ]);
 
@@ -603,10 +604,323 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
     const carolClaimJson = await carolClaim.json();
     assert.equal(carolClaimJson.pendingApproval, false);
     assert.ok(carolClaimJson.secret.startsWith("sk-magpie-key-"));
+
+    // 12. Multi-key (1:N): raise Carol's quota to 3, create labeled extra keys, rotate one independently, bind existing key, remove single key
+    const quotaRes = await fetch(`${adminBase}/api/members/${carolRow.id}/quota`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ maxKeys: 3 }),
+    });
+    assert.equal(quotaRes.status, 200);
+
+    const carolKey2Res = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${carolSid}` },
+      body: JSON.stringify({ label: "lyq" }),
+    });
+    assert.equal(carolKey2Res.status, 200);
+    const carolKey2Json = await carolKey2Res.json();
+    assert.equal(carolKey2Json.key.label, "lyq");
+    assert.match(carolKey2Json.key.name, /carol-lyq/);
+
+    const carolKey3Res = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${carolSid}` },
+      body: JSON.stringify({ label: "bjz" }),
+    });
+    assert.equal(carolKey3Res.status, 200);
+    const carolKey3Json = await carolKey3Res.json();
+    assert.equal(carolKey3Json.state.member.keys.length, 3);
+
+    // 4th key exceeds quota 3 -> 409 key_limit_reached
+    const carolKey4Res = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${carolSid}` },
+      body: JSON.stringify({ label: "overflow" }),
+    });
+    assert.equal(carolKey4Res.status, 409);
+
+    // Rotating without keyId fails when member has >1 keys; rotating specific keyId succeeds without affecting others
+    const rotMissingId = await fetch(`${portalBase}/api/key/rotate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${carolSid}` },
+      body: "{}",
+    });
+    assert.equal(rotMissingId.status, 400);
+
+    const k1SecretBefore = mockMagpie.keys.find((k) => k.id === carolClaimJson.key.id).secret;
+    const rotK2 = await fetch(`${portalBase}/api/key/rotate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${carolSid}` },
+      body: JSON.stringify({ keyId: carolKey2Json.key.id }),
+    });
+    assert.equal(rotK2.status, 200);
+    const rotK2Json = await rotK2.json();
+    assert.notEqual(rotK2Json.secret, carolKey2Json.secret);
+    assert.equal(mockMagpie.keys.find((k) => k.id === carolClaimJson.key.id).secret, k1SecretBefore);
+
+    // Admin removes single key #3 (deleteMagpieKey: true) -> keys drop to 2
+    const rmK3 = await fetch(`${adminBase}/api/members/${carolRow.id}/keys/remove`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ keyId: carolKey3Json.key.id, deleteMagpieKey: true }),
+    });
+    assert.equal(rmK3.status, 200);
+    assert.equal((await rmK3.json()).remainingKeys, 2);
+    assert.equal(mockMagpie.keys.some((k) => k.id === carolKey3Json.key.id), false);
+
+    // Admin binds another existing Magpie key to Bob by memberId + label (1:N existing-key binding)
+    const extraKeyAdd = await fetch(`${mockMagpie.url}/v1/magpie/admin/gateway-keys/add-key`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ADMIN_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Bob-pentest" }),
+    });
+    const extraKeyId = (await extraKeyAdd.json()).keys.at(-1).id;
+    const bindMoreBob = await fetch(`${adminBase}/api/members/bind`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ memberId: bobRow.id, keyId: extraKeyId, label: "pentest" }),
+    });
+    assert.equal(bindMoreBob.status, 200);
+    assert.equal(runtime.db.listMemberKeys(bobRow.id).length, 2);
+
+    // 13. Feishu offboarding disables ALL keys belonging to Alice (bind a 2nd key to Alice, re-enable, then sync offboarding)
+    await fetch(`${adminBase}/api/members/${mergedMember.id}/toggle`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ enabled: true }),
+    });
+    const extraAliceKeyRes = await fetch(`${adminBase}/api/members/${mergedMember.id}/quota`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ maxKeys: 2 }),
+    });
+    assert.equal(extraAliceKeyRes.status, 200);
+    const aliceKey2Claim = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${feishuSid}` },
+      body: JSON.stringify({ label: "sub" }),
+    });
+    assert.equal(aliceKey2Claim.status, 200);
+    const aliceKey2Id = (await aliceKey2Claim.json()).key.id;
+    assert.equal(mockMagpie.keys.find((k) => k.id === aliceKeyId).off, false);
+    assert.equal(mockMagpie.keys.find((k) => k.id === aliceKey2Id).off, false);
+
+    mockFeishu.setResigned("ou_alice", true);
+    const syncAllRes = await fetch(`${adminBase}/api/feishu/sync-offboarding`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ disableResigned: true }),
+    });
+    assert.equal(syncAllRes.status, 200);
+    const syncAllJson = await syncAllRes.json();
+    const aliceSync = syncAllJson.results.find((r) => r.email === "alice@company.test");
+    assert.equal(aliceSync.disabledCount, 2);
+    assert.equal(mockMagpie.keys.find((k) => k.id === aliceKeyId).off, true);
+    assert.equal(mockMagpie.keys.find((k) => k.id === aliceKey2Id).off, true);
+
+    // 14. External email auto-approval with separate template group while internal emails remain instant
+    await fetch(`${adminBase}/api/groups/upsert`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({
+        name: "外部访客组",
+        models: ["deepseek/*"],
+        accounts: ["!@accgrp000001"],
+        quotas: true,
+        limit: { period: "day", cost: 2 },
+        setAsDefault: false,
+      }),
+    });
+    await fetch(`${adminBase}/api/config`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({
+        approvalRequired: false,
+        registration: {
+          allowedDomains: ["company.test"],
+          externalEmailMode: "approval",
+        },
+      }),
+    });
+
+    // Internal user Dave gets instant key without approval
+    await fetch(`${portalBase}/api/email/send-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1" },
+      body: JSON.stringify({ email: "dave@company.test" }),
+    });
+    const daveCode = sentEmails[sentEmails.length - 1].text.match(/(\d{6})/)[1];
+    const daveVerify = await fetch(`${portalBase}/api/email/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1" },
+      body: JSON.stringify({ email: "dave@company.test", code: daveCode }),
+    });
+    const daveSid = extractCookie(daveVerify.headers.getSetCookie(), "magpie_portal_sid");
+    const daveClaim = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${daveSid}` },
+      body: "{}",
+    });
+    assert.equal(daveClaim.status, 200);
+    const daveClaimJson = await daveClaim.json();
+    assert.equal(daveClaimJson.pendingApproval, false);
+    assert.equal(daveClaimJson.key.group, "员工默认组");
+
+    // External partner Eve verifies OTP -> marked isExternal -> claim goes pending_approval (0 keys minted)
+    const eveSend = await fetch(`${portalBase}/api/email/send-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1" },
+      body: JSON.stringify({ email: "eve@partner.org" }),
+    });
+    assert.equal(eveSend.status, 200);
+    const eveCode = sentEmails[sentEmails.length - 1].text.match(/(\d{6})/)[1];
+    const eveVerify = await fetch(`${portalBase}/api/email/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1" },
+      body: JSON.stringify({ email: "eve@partner.org", code: eveCode }),
+    });
+    assert.equal(eveVerify.status, 200);
+    const eveState = await eveVerify.json();
+    assert.equal(eveState.user.isExternal, true);
+    assert.equal(eveState.member.needsApproval, true);
+    const eveSid = extractCookie(eveVerify.headers.getSetCookie(), "magpie_portal_sid");
+
+    const evePending = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${eveSid}` },
+      body: "{}",
+    });
+    assert.equal(evePending.status, 200);
+    const evePendingJson = await evePending.json();
+    assert.equal(evePendingJson.pendingApproval, true);
+    assert.equal(evePendingJson.secret, "");
+
+    // Admin approves Eve specifically into "外部访客组" with maxKeys: 2
+    const eveRow = runtime.db.getMemberByEmail("eve@partner.org");
+    const eveApprove = await fetch(`${adminBase}/api/members/${eveRow.id}/approve`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ group: "外部访客组", maxKeys: 2, mintNow: false }),
+    });
+    assert.equal(eveApprove.status, 200);
+
+    // Eve claims her key -> gets assigned to 外部访客组 (deepseek/* only, $2/day limit), NOT 员工默认组!
+    const eveClaim = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${eveSid}` },
+      body: JSON.stringify({ label: "dev" }),
+    });
+    assert.equal(eveClaim.status, 200);
+    const eveClaimJson = await eveClaim.json();
+    assert.equal(eveClaimJson.pendingApproval, false);
+    assert.equal(eveClaimJson.key.group, "外部访客组");
+    const eveMagpieKey = mockMagpie.keys.find((k) => k.id === eveClaimJson.key.id);
+    assert.deepEqual(eveMagpieKey.models, ["deepseek/*"]);
+    assert.equal(eveMagpieKey.limit.cost, 2);
+
+    // 15. Feishu user without email succeeds when requireEmailDomain is false (protected by allowedTenantKeys)
+    await fetch(`${adminBase}/api/config`, {
+      method: "POST",
+      headers: adminJsonHeaders,
+      body: JSON.stringify({ feishu: { requireEmailDomain: false } }),
+    });
+    const neStart = await fetch(`${portalBase}/api/feishu/start`, { redirect: "manual" });
+    const neState = new URL(neStart.headers.get("location")).searchParams.get("state");
+    const neCb = await fetch(`${portalBase}/api/feishu/callback?code=code_no_email&state=${neState}`, {
+      redirect: "manual",
+      headers: { Cookie: `magpie_portal_oauth=${neState}` },
+    });
+    assert.equal(neCb.status, 302);
+    const neSid = extractCookie(neCb.headers.getSetCookie(), "magpie_portal_sid");
+    const neClaim = await fetch(`${portalBase}/api/key/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Portal-Action": "1", Cookie: `magpie_portal_sid=${neSid}` },
+      body: "{}",
+    });
+    assert.equal(neClaim.status, 200);
+    const neClaimJson = await neClaim.json();
+    assert.equal(neClaimJson.pendingApproval, false);
+    assert.equal(neClaimJson.key.group, "员工默认组");
   } finally {
     await runtime.close();
     await mockMagpie.close();
     await mockFeishu.close();
     rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Legacy v0.1.0 SQLite database migrates cleanly into v0.2.0 member_keys without data loss", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "magpie-portal-mig-"));
+  const dbPath = join(dir, "portal.db");
+  try {
+    // Create a pure v0.1.0 schema without member_keys, is_external, max_keys, or approved_group
+    const legacySql = `
+      CREATE TABLE members (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        identity_key TEXT NOT NULL UNIQUE,
+        email TEXT NOT NULL DEFAULT '',
+        display_name TEXT NOT NULL DEFAULT '',
+        auth_methods TEXT NOT NULL DEFAULT '',
+        feishu_open_id TEXT,
+        feishu_union_id TEXT,
+        feishu_tenant_key TEXT,
+        feishu_avatar TEXT,
+        feishu_status TEXT NOT NULL DEFAULT '',
+        key_id TEXT,
+        key_name TEXT NOT NULL DEFAULT '',
+        key_masked TEXT NOT NULL DEFAULT '',
+        key_group TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending_claim',
+        note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        claimed_at INTEGER,
+        rotated_at INTEGER,
+        last_login_at INTEGER
+      );
+      INSERT INTO members (identity_key, email, display_name, auth_methods, feishu_open_id, key_id, key_name, key_masked, key_group, status, created_at, updated_at, claimed_at)
+      VALUES ('legacy@company.test', 'legacy@company.test', 'Legacy User', 'feishu', 'ou_legacy', 'k_legacy_1', 'Legacy Key', 'sk-mag...0001', '员工默认组', 'active', 1700000000000, 1700000000000, 1700000000000);
+    `;
+    if (typeof Bun !== "undefined") {
+      const { Database } = await import("bun:sqlite");
+      const rawDb = new Database(dbPath, { create: true });
+      rawDb.exec(legacySql);
+      rawDb.close();
+    } else {
+      const { DatabaseSync } = await import("node:sqlite");
+      const rawDb = new DatabaseSync(dbPath);
+      rawDb.exec(legacySql);
+      rawDb.close();
+    }
+
+    const { PortalDB } = await import("../lib/db.mjs");
+    const migrated = await PortalDB.open(dbPath);
+    try {
+      const m = migrated.getMemberByEmail("legacy@company.test");
+      assert.ok(m);
+      assert.equal(m.is_external, 0);
+      assert.equal(m.max_keys, null);
+      assert.equal(m.approved_group, "");
+
+      const keys = migrated.listMemberKeys(m.id);
+      assert.equal(keys.length, 1);
+      assert.equal(keys[0].key_id, "k_legacy_1");
+      assert.equal(keys[0].key_name, "Legacy Key");
+      assert.equal(keys[0].key_group, "员工默认组");
+
+      // Re-opening is idempotent (no duplicate key rows)
+      migrated.close();
+      const reopened = await PortalDB.open(dbPath);
+      try {
+        assert.equal(reopened.listMemberKeys(m.id).length, 1);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

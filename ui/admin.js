@@ -219,12 +219,14 @@
     if (st.emailReady) chNames.push("邮箱");
     if (st.feishuReady) chNames.push("飞书");
     $("kpi-channels").textContent = chNames.length ? chNames.join(" + ") : "均未启用";
+    const extNote = c.registration.externalEmailMode === "approval" ? " · 外部邮箱转审批" : "";
     $("kpi-channels-sub").textContent = c.registration.allowedDomains.length
-      ? `允许域名：${c.registration.allowedDomains.map((d) => `@${d}`).join(", ")}`
-      : "尚未配置公司邮箱域名白名单";
+      ? `内部域名：${c.registration.allowedDomains.map((d) => `@${d}`).join(", ")}${extNote}`
+      : (extNote ? "未设内部域名（所有邮箱转审批）" : "尚未配置公司邮箱域名白名单");
 
-    $("kpi-members").textContent = String(st.members.total);
-    $("kpi-members-sub").textContent = `运行中 ${st.members.active} · 待审批 ${st.members.pendingApproval} · 停用/离职 ${st.members.disabled + st.members.resigned}`;
+    const boundKeysCount = Number(st.members.boundKeys || 0);
+    $("kpi-members").textContent = `${st.members.total} 人 · ${boundKeysCount} Key`;
+    $("kpi-members-sub").textContent = `运行中 ${st.members.active} · 待审批 ${st.members.pendingApproval} · 外部 ${st.members.external || 0} · 停用/离职 ${st.members.disabled + st.members.resigned}`;
 
     $("tab-count-groups").textContent = String(st.groupCount);
     $("tab-count-members").textContent = String(st.members.total);
@@ -247,6 +249,7 @@
     $("cfg-portal-title").value = c.portalTitle || "";
     $("cfg-portal-subtitle").value = c.portalSubtitle || "";
     $("cfg-key-name-tpl").value = c.keyNameTemplate || "{name} ({email})";
+    $("cfg-default-max-keys").value = String(c.defaultMaxKeysPerMember || 1);
     $("cfg-portal-public-url").value = c.portalPublicUrl || "";
     $("cfg-gateway-public-url").value = c.gatewayPublicUrl || "";
     $("cfg-hub-public-url").value = c.hubPublicUrl || "";
@@ -264,6 +267,7 @@
     $("cfg-allowed-domains").value = (c.registration.allowedDomains || []).join("\n");
     $("cfg-extra-emails").value = (c.registration.extraAllowedEmails || []).join("\n");
     $("cfg-blocked-emails").value = (c.registration.blockedEmails || []).join("\n");
+    $("cfg-external-email-mode").value = c.registration.externalEmailMode || "reject";
     $("cfg-reject-plus").checked = c.registration.rejectPlusAlias !== false;
     $("cfg-approval-required").checked = Boolean(c.approvalRequired);
 
@@ -394,10 +398,31 @@
   }
 
   function renderBindKeyOptions() {
+    const mSel = $("bind-member-id");
+    if (mSel) {
+      const prevM = mSel.value;
+      mSel.innerHTML = `<option value="">-- 新建成员（填写右侧邮箱）--</option>`;
+      for (const m of state.members || []) {
+        const opt = document.createElement("option");
+        opt.value = String(m.id);
+        const kCount = (m.keys || []).length;
+        opt.textContent = `${m.displayName || m.email || m.identityKey} (${m.email || m.identityKey} · ${kCount} Key)`;
+        mSel.appendChild(opt);
+      }
+      if (prevM) mSel.value = prevM;
+      syncBindMemberFields();
+    }
+
     const sel = $("bind-key-id");
     if (!sel) return;
     sel.innerHTML = `<option value="">-- 选择现有网关 Key --</option>`;
-    const boundIds = new Set((state.members || []).map((m) => m.keyId).filter(Boolean));
+    const boundIds = new Set();
+    for (const m of state.members || []) {
+      for (const mk of m.keys || []) {
+        if (mk.keyId) boundIds.add(mk.keyId);
+      }
+      if (m.keyId) boundIds.add(m.keyId);
+    }
     for (const k of state.magpieKeys) {
       if (k.lan || k.admin || k.readOnly || k.browser) continue;
       if (String(k.name || "").startsWith("[portal-template] ")) continue;
@@ -407,6 +432,12 @@
       opt.textContent = `${k.name} (${k.masked || k.id}${k.group ? ` · 组:${k.group}` : ""})${boundNote}`;
       sel.appendChild(opt);
     }
+  }
+
+  function syncBindMemberFields() {
+    const hasMember = Boolean($("bind-member-id")?.value);
+    if ($("bind-email")) $("bind-email").disabled = hasMember;
+    if ($("bind-name")) $("bind-name").disabled = hasMember;
   }
 
   function syncRawFromChips() {
@@ -549,13 +580,131 @@
   }
 
   function statusBadge(m) {
+    const keys = m.keys || [];
+    const liveKeys = keys.filter((k) => k.live?.exists);
     if (m.status === "pending_approval") return `<span class="badge badge-warning">待审批</span>`;
+    if (m.status === "approved") return `<span class="badge badge-accent">已批准待领</span>`;
     if (m.status === "rejected") return `<span class="badge badge-danger">已拒绝</span>`;
     if (m.status === "resigned") return `<span class="badge badge-danger">已离职</span>`;
-    if (m.status === "disabled" || m.live?.off) return `<span class="badge badge-danger">已停用</span>`;
-    if (m.keyId && m.live && !m.live.exists) return `<span class="badge badge-warning">Key 已删</span>`;
-    if (m.keyId) return `<span class="badge badge-success">运行中</span>`;
+    if (m.status === "disabled") return `<span class="badge badge-danger">已停用</span>`;
+    if (keys.length > 0 && liveKeys.length === 0) return `<span class="badge badge-warning">Key 已删</span>`;
+    if (liveKeys.length > 0 && liveKeys.every((k) => k.live?.off)) return `<span class="badge badge-danger">全部已停用</span>`;
+    if (keys.length > 0) return `<span class="badge badge-success">运行中</span>`;
     return `<span class="badge badge-neutral">未领取</span>`;
+  }
+
+  function keyBadge(k) {
+    if (!k.live?.exists) return `<span class="badge badge-warning">Magpie 已删</span>`;
+    if (k.live?.off) return `<span class="badge badge-danger">已停用</span>`;
+    return `<span class="badge badge-success">运行中</span>`;
+  }
+
+  function openApproveModal(m) {
+    const defaultGrp = m.approvedGroup || state.overview?.config?.defaultGroup || "";
+    const groupOpts = state.magpieGroups
+      .map((g) => `<option value="${esc(g.name)}"${g.name === defaultGrp ? " selected" : ""}>${esc(g.name)}</option>`)
+      .join("");
+    const curMax = m.maxKeys ?? "";
+    showModal({
+      title: `审批成员：${m.displayName || m.email || m.identityKey}`,
+      html: `
+        <p class="muted-sm" style="margin:0 0 12px;">
+          ${m.isExternal ? "该成员为<strong>外部邮箱</strong>申请，请选择批准后授予的模板分组。" : "请选择批准后授予的模板分组。"}
+        </p>
+        <div class="field">
+          <label for="modal-approve-group">分配模板分组</label>
+          <select id="modal-approve-group">
+            ${groupOpts || `<option value="">（尚无模板分组，请先创建）</option>`}
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="modal-approve-max-keys">个人 Key 数量上限（留空跟随全局默认 ${state.overview?.config?.defaultMaxKeysPerMember || 1}）</label>
+          <input type="number" id="modal-approve-max-keys" min="1" max="50" value="${esc(curMax)}" placeholder="默认">
+        </div>
+      `,
+      actions: [
+        { label: "取消", cls: "btn-secondary", onClick: () => {} },
+        {
+          label: "批准（成员自助领）",
+          cls: "btn-secondary",
+          onClick: async () => {
+            const group = $("modal-approve-group")?.value || "";
+            const rawMax = $("modal-approve-max-keys")?.value?.trim() || "";
+            const body = { group, mintNow: false };
+            if (rawMax) body.maxKeys = Number(rawMax);
+            try {
+              await api("POST", `api/members/${m.id}/approve`, body);
+              showToast(`已批准 ${m.email || m.displayName}（分组：${group}）`);
+              await Promise.all([loadMembers(), loadOverview()]);
+            } catch (err) { showToast(err.message); }
+          },
+        },
+        {
+          label: "批准并立即签发 Key",
+          cls: "btn-primary",
+          onClick: async () => {
+            const group = $("modal-approve-group")?.value || "";
+            const rawMax = $("modal-approve-max-keys")?.value?.trim() || "";
+            const body = { group, mintNow: true };
+            if (rawMax) body.maxKeys = Number(rawMax);
+            try {
+              const r = await api("POST", `api/members/${m.id}/approve`, body);
+              await Promise.all([loadMembers(), loadOverview()]);
+              if (r.secret) {
+                showSecretModal(
+                  `已批准并签发：${r.key?.name || m.displayName || m.email}`,
+                  r.secret,
+                  `已加入分组「${group}」。请立即复制发送给该成员（仅显示一次）。`,
+                );
+              }
+            } catch (err) { showToast(err.message); }
+          },
+        },
+      ],
+    });
+  }
+
+  function openQuotaModal(m) {
+    const globalDef = state.overview?.config?.defaultMaxKeysPerMember || 1;
+    const groupOpts = state.magpieGroups
+      .map((g) => `<option value="${esc(g.name)}"${g.name === m.approvedGroup ? " selected" : ""}>${esc(g.name)}</option>`)
+      .join("");
+    showModal({
+      title: `调整个人配额：${m.displayName || m.email || m.identityKey}`,
+      html: `
+        <div class="field">
+          <label for="modal-quota-max">最多自助创建 Key 数（1–50；留空或 0 = 跟随全局默认 ${globalDef}）</label>
+          <input type="number" id="modal-quota-max" min="0" max="50" value="${esc(m.maxKeys ?? "")}" placeholder="跟随全局默认 (${globalDef})">
+          <div class="hint">当前名下已有 ${(m.keys || []).length} 把 Key。调高后该成员可在门户页面自助创建多把带用途标签的 Key。</div>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="modal-quota-group">该成员新建 Key 时使用的分组（留空 = 跟随全局默认分组）</label>
+          <select id="modal-quota-group">
+            <option value="">跟随全局默认分组</option>
+            ${groupOpts}
+          </select>
+        </div>
+      `,
+      actions: [
+        { label: "取消", cls: "btn-secondary", onClick: () => {} },
+        {
+          label: "保存配额",
+          cls: "btn-primary",
+          onClick: async () => {
+            const rawMax = $("modal-quota-max")?.value?.trim() ?? "";
+            const approvedGroup = $("modal-quota-group")?.value ?? "";
+            try {
+              await api("POST", `api/members/${m.id}/quota`, {
+                maxKeys: rawMax === "" || Number(rawMax) === 0 ? null : Number(rawMax),
+                approvedGroup,
+              });
+              showToast(`已更新 ${m.displayName || m.email} 的个人配额`);
+              await Promise.all([loadMembers(), loadOverview()]);
+            } catch (err) { showToast(err.message); }
+          },
+        },
+      ],
+    });
   }
 
   function renderMembersTable() {
@@ -563,15 +712,20 @@
     const q = ($("member-search").value || "").trim().toLowerCase();
     const filter = $("member-filter").value;
     const rows = state.members.filter((m) => {
+      const mKeys = m.keys || [];
       if (filter !== "all") {
-        if (filter === "disabled") {
-          if (m.status !== "disabled" && !m.live?.off) return false;
+        if (filter === "external") {
+          if (!m.isExternal) return false;
+        } else if (filter === "disabled") {
+          const anyOff = m.status === "disabled" || (mKeys.length > 0 && mKeys.every((k) => k.live?.off));
+          if (!anyOff) return false;
         } else if (m.status !== filter) {
           return false;
         }
       }
       if (q) {
-        const hay = `${m.displayName} ${m.email} ${m.keyName} ${m.keyGroup} ${m.identityKey}`.toLowerCase();
+        const keyHay = mKeys.map((k) => `${k.keyName} ${k.label} ${k.keyGroup} ${k.keyMasked}`).join(" ");
+        const hay = `${m.displayName} ${m.email} ${m.identityKey} ${m.approvedGroup} ${keyHay}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -585,39 +739,74 @@
     tbody.innerHTML = "";
     for (const m of rows) {
       const tr = document.createElement("tr");
+      const mKeys = m.keys || [];
       const channels = m.authMethods.map((c) => {
         if (c === "email") return `<span class="badge badge-accent">邮箱</span>`;
         if (c === "feishu") return `<span class="badge badge-success">飞书</span>`;
+        if (c === "admin_bind") return `<span class="badge badge-neutral">管理员关联</span>`;
         return `<span class="badge badge-neutral">${esc(c)}</span>`;
       }).join(" ");
 
-      const spend = m.live?.spend
-        ? `${fmtUsd(m.live.spend.today ?? m.live.spend.day)} / ${fmtUsd(m.live.spend.month)}`
+      const spend = m.totalSpend
+        ? `${fmtUsd(m.totalSpend.todayCost)} / ${fmtUsd(m.totalSpend.monthCost)}`
         : "—";
 
-      const isOff = m.status === "disabled" || m.status === "resigned" || m.live?.off;
-      const groupOptions = state.magpieGroups
-        .map((g) => `<option value="${esc(g.name)}"${g.name === m.keyGroup ? " selected" : ""}>${esc(g.name)}</option>`)
-        .join("");
+      const isMemberOff = m.status === "disabled" || m.status === "resigned" || (mKeys.length > 0 && mKeys.every((k) => k.live?.off));
+
+      const keysHtml = mKeys.length === 0
+        ? `<span class="muted-xs">未分配</span>`
+        : `<div class="admin-key-stack">${mKeys.map((k) => {
+            const gOpts = state.magpieGroups
+              .map((g) => `<option value="${esc(g.name)}"${g.name === k.keyGroup ? " selected" : ""}>${esc(g.name)}</option>`)
+              .join("");
+            const kSpend = k.live?.spend
+              ? `${fmtUsd(k.live.spend.today ?? k.live.spend.day)}/${fmtUsd(k.live.spend.month)}`
+              : "";
+            return `
+              <div class="admin-key-item" data-key-id="${esc(k.keyId)}">
+                <div class="admin-key-row">
+                  <div>
+                    <strong>${esc(k.keyName || k.keyId)}</strong>
+                    ${k.label ? `<span class="badge badge-neutral" style="margin-left:4px;">${esc(k.label)}</span>` : ""}
+                  </div>
+                  ${keyBadge(k)}
+                </div>
+                <div class="admin-key-row">
+                  <span class="muted-xs mono">${esc(k.keyMasked || k.keyId)}${kSpend ? ` · ${esc(kSpend)}` : ""}</span>
+                  <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                    ${state.magpieGroups.length
+                      ? `<select class="key-group-sel" data-key-id="${esc(k.keyId)}" style="width:auto;padding:2px 6px;font-size:11.5px;"><option value="">无分组</option>${gOpts}</select>`
+                      : `<span class="muted-xs">${esc(k.keyGroup || "无分组")}</span>`}
+                    ${k.live?.exists ? `
+                      <button type="button" class="btn btn-secondary btn-xs" data-key-act="toggle" data-key-id="${esc(k.keyId)}" data-next-on="${k.live.off ? "1" : "0"}">${k.live.off ? "启用" : "停用"}</button>
+                      <button type="button" class="btn btn-secondary btn-xs" data-key-act="rotate" data-key-id="${esc(k.keyId)}">重置</button>
+                    ` : ""}
+                    <button type="button" class="btn btn-danger-soft btn-xs" data-key-act="remove" data-key-id="${esc(k.keyId)}">解绑/删</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("")}</div>`;
 
       tr.innerHTML = `
         <td>
-          <div><strong>${esc(m.displayName || "—")}</strong></div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>${esc(m.displayName || "—")}</strong>
+            ${m.isExternal ? `<span class="badge badge-warning">外部</span>` : ""}
+          </div>
           <div class="muted-xs mono">${esc(m.email || m.identityKey)}</div>
+          <div class="muted-xs" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>配额：<strong>${mKeys.length} / ${m.effectiveMaxKeys}</strong>${m.maxKeys ? " (自定义)" : ""}</span>
+            ${m.approvedGroup ? `<span class="badge badge-accent">${esc(m.approvedGroup)}</span>` : ""}
+            <button type="button" class="btn btn-ghost btn-xs" data-act="quota" style="padding:1px 6px;">调配额</button>
+          </div>
         </td>
         <td>${channels || "—"}</td>
+        <td style="min-width:300px;">${keysHtml}</td>
         <td>
-          <div>${esc(m.keyName || "未分配")}</div>
-          <div class="muted-xs mono">${esc(m.keyMasked || "")}</div>
-        </td>
-        <td>
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            ${statusBadge(m)}
-            ${m.keyId && state.magpieGroups.length
-              ? `<select class="member-group-sel" style="width:auto;padding:2px 6px;font-size:11.5px;"><option value="">无分组</option>${groupOptions}</select>`
-              : `<span class="muted-xs">${esc(m.keyGroup || "无分组")}</span>`}
-          </div>
-          <div class="muted-xs" style="margin-top:3px;">领取：${fmtTime(m.claimedAt)}</div>
+          ${statusBadge(m)}
+          <div class="muted-xs" style="margin-top:4px;">共 ${mKeys.length} 把 Key</div>
+          <div class="muted-xs">领取：${fmtTime(m.claimedAt)}</div>
         </td>
         <td class="mono">${esc(spend)}</td>
         <td>
@@ -626,35 +815,104 @@
               <button type="button" class="btn btn-primary btn-xs" data-act="approve">批准</button>
               <button type="button" class="btn btn-danger-soft btn-xs" data-act="reject">拒绝</button>
             ` : ""}
-            ${m.keyId ? `
-              <button type="button" class="btn btn-secondary btn-xs" data-act="toggle">${isOff ? "启用" : "停用"}</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-act="rotate">重置 Key</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-act="bind-more">+ 关联 Key</button>
+            ${mKeys.length > 0 ? `
+              <button type="button" class="btn btn-secondary btn-xs" data-act="toggle-all">${isMemberOff ? "全部启用" : "全部停用"}</button>
             ` : ""}
-            <button type="button" class="btn btn-danger-soft btn-xs" data-act="remove">移除</button>
+            <button type="button" class="btn btn-danger-soft btn-xs" data-act="remove">移除成员</button>
           </div>
         </td>
       `;
 
-      tr.querySelector(".member-group-sel")?.addEventListener("change", async (ev) => {
-        const nextGroup = ev.target.value;
-        try {
-          await api("POST", `api/members/${m.id}/group`, { group: nextGroup });
-          showToast(`已将 ${m.email || m.displayName} 切换至分组「${nextGroup || "无"}」`);
-          await loadMembers();
-        } catch (err) {
-          showToast(err.message);
-          await loadMembers();
-        }
+      // Per-key group change
+      tr.querySelectorAll(".key-group-sel").forEach((sel) => {
+        sel.addEventListener("change", async (ev) => {
+          const keyId = sel.dataset.keyId;
+          const nextGroup = ev.target.value;
+          try {
+            await api("POST", `api/members/${m.id}/group`, { keyId, group: nextGroup });
+            showToast(`已将该 Key 切换至分组「${nextGroup || "无"}」`);
+            await loadMembers();
+          } catch (err) {
+            showToast(err.message);
+            await loadMembers();
+          }
+        });
       });
 
-      tr.querySelector('[data-act="approve"]')?.addEventListener("click", async () => {
-        try {
-          await api("POST", `api/members/${m.id}/approve`, { mintNow: false });
-          showToast(`已批准 ${m.email || m.displayName}，员工可立即在门户领取 Key`);
-          await Promise.all([loadMembers(), loadOverview()]);
-        } catch (err) {
-          showToast(err.message);
+      // Per-key toggle / rotate / remove
+      tr.querySelectorAll('[data-key-act="toggle"]').forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const keyId = btn.dataset.keyId;
+          const nextOn = btn.dataset.nextOn === "1";
+          try {
+            await api("POST", `api/members/${m.id}/toggle`, { keyId, enabled: nextOn });
+            showToast(nextOn ? "已启用该 Key" : "已停用该 Key");
+            await Promise.all([loadMembers(), loadOverview()]);
+          } catch (err) { showToast(err.message); }
+        });
+      });
+
+      tr.querySelectorAll('[data-key-act="rotate"]').forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const keyId = btn.dataset.keyId;
+          const kObj = mKeys.find((x) => x.keyId === keyId);
+          if (!(await confirmModal("管理员重置 Key", `重置后「${kObj?.keyName || keyId}」的旧密钥将立即失效，确定继续？`, "确认重置", true))) return;
+          try {
+            const r = await api("POST", `api/members/${m.id}/rotate`, { keyId });
+            showSecretModal(`已重置：${r.keyName || kObj?.keyName || keyId}`, r.secret, "旧密钥已失效。请复制新密钥发送给该成员（仅显示一次）。");
+            await loadMembers();
+          } catch (err) { showToast(err.message); }
+        });
+      });
+
+      tr.querySelectorAll('[data-key-act="remove"]').forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const keyId = btn.dataset.keyId;
+          const kObj = mKeys.find((x) => x.keyId === keyId);
+          showModal({
+            title: `移除单把 Key：${kObj?.keyName || keyId}`,
+            html: `<p style="margin:0;">请选择仅从该成员名下解绑（保留 Magpie 中的原网关 Key），或同时彻底删除 Magpie 中的该 Key。</p>`,
+            actions: [
+              { label: "取消", cls: "btn-secondary", onClick: () => {} },
+              {
+                label: "仅解绑",
+                cls: "btn-secondary",
+                onClick: async () => {
+                  try {
+                    await api("POST", `api/members/${m.id}/keys/remove`, { keyId, deleteMagpieKey: false });
+                    showToast("已解绑该 Key");
+                    await Promise.all([loadMembers(), loadOverview()]);
+                  } catch (err) { showToast(err.message); }
+                },
+              },
+              {
+                label: "同时删除 Magpie Key",
+                cls: "btn-danger",
+                onClick: async () => {
+                  try {
+                    await api("POST", `api/members/${m.id}/keys/remove`, { keyId, deleteMagpieKey: true });
+                    showToast("已删除该 Magpie 网关 Key");
+                    await Promise.all([loadMembers(), loadOverview()]);
+                  } catch (err) { showToast(err.message); }
+                },
+              },
+            ],
+          });
+        });
+      });
+
+      // Member-level actions
+      tr.querySelector('[data-act="quota"]')?.addEventListener("click", () => openQuotaModal(m));
+      tr.querySelector('[data-act="approve"]')?.addEventListener("click", () => openApproveModal(m));
+
+      tr.querySelector('[data-act="bind-more"]')?.addEventListener("click", () => {
+        $("bind-panel").hidden = false;
+        if ($("bind-member-id")) {
+          $("bind-member-id").value = String(m.id);
+          syncBindMemberFields();
         }
+        $("bind-key-id")?.focus();
       });
 
       tr.querySelector('[data-act="reject"]')?.addEventListener("click", async () => {
@@ -668,23 +926,12 @@
         }
       });
 
-      tr.querySelector('[data-act="toggle"]')?.addEventListener("click", async () => {
-        const nextOn = Boolean(isOff);
+      tr.querySelector('[data-act="toggle-all"]')?.addEventListener("click", async () => {
+        const nextOn = Boolean(isMemberOff);
         try {
           await api("POST", `api/members/${m.id}/toggle`, { enabled: nextOn });
-          showToast(nextOn ? "已启用该成员 Key" : "已停用该成员 Key");
+          showToast(nextOn ? "已启用该成员名下全部 Key" : "已停用该成员名下全部 Key");
           await Promise.all([loadMembers(), loadOverview()]);
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-
-      tr.querySelector('[data-act="rotate"]')?.addEventListener("click", async () => {
-        if (!(await confirmModal("管理员重置 Key", `重置后 ${m.email || m.displayName} 的旧密钥将立即失效，确定继续？`, "确认重置", true))) return;
-        try {
-          const r = await api("POST", `api/members/${m.id}/rotate`, {});
-          showSecretModal(`已重置 ${m.displayName || m.email} 的密钥`, r.secret, "旧密钥已失效。请复制新密钥发送给该成员（仅显示一次）。");
-          await loadMembers();
         } catch (err) {
           showToast(err.message);
         }
@@ -693,7 +940,7 @@
       tr.querySelector('[data-act="remove"]')?.addEventListener("click", () => {
         showModal({
           title: `移除成员：${m.displayName || m.email}`,
-          html: `<p style="margin:0;">请选择仅解除门户台账关联（保留 Magpie 中的原网关 Key），或同时删除 Magpie 中的网关 Key。</p>`,
+          html: `<p style="margin:0;">该成员名下当前有 <strong>${mKeys.length}</strong> 把 Key。请选择仅解除门户台账关联（保留 Magpie 中的原网关 Key），或同时删除 Magpie 中的全部网关 Key。</p>`,
           actions: [
             { label: "取消", cls: "btn-secondary", onClick: () => {} },
             {
@@ -707,13 +954,13 @@
                 } catch (err) { showToast(err.message); }
               },
             },
-            ...(m.keyId ? [{
-              label: "同时删除 Magpie Key",
+            ...(mKeys.length > 0 ? [{
+              label: `同时删除全部 ${mKeys.length} 把 Magpie Key`,
               cls: "btn-danger",
               onClick: async () => {
                 try {
                   await api("POST", `api/members/${m.id}/remove`, { deleteMagpieKey: true });
-                  showToast("已删除成员及 Magpie 网关 Key");
+                  showToast("已删除成员及名下全部 Magpie 网关 Key");
                   await Promise.all([loadMembers(), loadOverview()]);
                 } catch (err) { showToast(err.message); }
               },
@@ -797,6 +1044,7 @@
           portalTitle: $("cfg-portal-title").value.trim(),
           portalSubtitle: $("cfg-portal-subtitle").value.trim(),
           keyNameTemplate: $("cfg-key-name-tpl").value.trim(),
+          defaultMaxKeysPerMember: Number($("cfg-default-max-keys").value || 1),
           portalPublicUrl: $("cfg-portal-public-url").value.trim(),
           gatewayPublicUrl: $("cfg-gateway-public-url").value.trim(),
           hubPublicUrl: $("cfg-hub-public-url").value.trim(),
@@ -884,20 +1132,27 @@
     $("member-filter").addEventListener("change", () => renderMembersTable());
     $("btn-open-bind").addEventListener("click", () => { $("bind-panel").hidden = !$("bind-panel").hidden; });
     $("btn-close-bind").addEventListener("click", () => { $("bind-panel").hidden = true; });
+    $("bind-member-id")?.addEventListener("change", () => syncBindMemberFields());
     $("btn-do-bind").addEventListener("click", async () => {
       const msg = $("bind-msg");
       msg.textContent = "关联中…";
       try {
+        const memberId = $("bind-member-id")?.value ? Number($("bind-member-id").value) : null;
         await api("POST", "api/members/bind", {
-          email: $("bind-email").value.trim(),
-          displayName: $("bind-name").value.trim(),
+          memberId,
+          email: memberId ? "" : $("bind-email").value.trim(),
+          displayName: memberId ? "" : $("bind-name").value.trim(),
           keyId: $("bind-key-id").value,
+          label: $("bind-label")?.value?.trim() || "",
         });
-        $("bind-email").value = "";
-        $("bind-name").value = "";
+        if (!memberId) {
+          $("bind-email").value = "";
+          $("bind-name").value = "";
+        }
         $("bind-key-id").value = "";
+        if ($("bind-label")) $("bind-label").value = "";
         msg.textContent = "已关联";
-        showToast("已将现有网关 Key 关联至该邮箱");
+        showToast("已将现有网关 Key 关联至成员");
         await Promise.all([loadMembers(), loadOverview()]);
       } catch (err) {
         msg.textContent = err.message;
@@ -910,7 +1165,7 @@
       const ok = await confirmModal(
         "执行飞书离职巡检",
         autoOff
-          ? "将调用飞书通讯录接口核查已绑定飞书的成员状态，若发现已离职或已冻结将自动停用其 Magpie 网关 Key。是否继续？"
+          ? "将调用飞书通讯录接口核查已绑定飞书的成员状态，若发现已离职或已冻结将自动停用其名下全部 Magpie 网关 Key。是否继续？"
           : "将调用飞书通讯录接口核查已绑定飞书的成员状态（当前未勾选自动停用，仅标记状态）。是否继续？",
         "开始巡检",
       );
@@ -918,7 +1173,7 @@
       try {
         const r = await api("POST", "api/feishu/sync-offboarding", { disableResigned: autoOff });
         const resigned = (r.results || []).filter((x) => x.resigned).length;
-        const disabled = (r.results || []).filter((x) => x.disabledKey).length;
+        const disabled = (r.results || []).reduce((acc, x) => acc + Number(x.disabledCount ?? (x.disabledKey ? 1 : 0)), 0);
         showToast(`巡检完成：检查 ${r.checked} 人，异常/离职 ${resigned} 人，已停用 ${disabled} 把 Key`);
         await Promise.all([loadMembers(), loadOverview()]);
       } catch (err) {
@@ -1017,6 +1272,7 @@
           approvalRequired: $("cfg-approval-required").checked,
           registration: {
             allowedDomains: parseLines($("cfg-allowed-domains").value),
+            externalEmailMode: $("cfg-external-email-mode").value,
             extraAllowedEmails: parseLines($("cfg-extra-emails").value),
             blockedEmails: parseLines($("cfg-blocked-emails").value),
             rejectPlusAlias: $("cfg-reject-plus").checked,

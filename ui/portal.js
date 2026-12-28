@@ -5,6 +5,7 @@
     pub: null,
     session: null,
     revealedSecret: "",
+    revealedKeyName: "",
     cooldownTimer: null,
     cooldownLeft: 0,
   };
@@ -164,7 +165,19 @@
     }
 
     const domainHint = $("domain-hint");
-    if (pub.allowedDomains?.length) {
+    const extApproval = pub.externalEmailMode === "approval";
+    if (extApproval) {
+      $("login-email-label").textContent = "邮箱地址";
+      $("login-email").placeholder = "企业邮箱或外部邮箱";
+      if (pub.allowedDomains?.length) {
+        domainHint.innerHTML = `<div>企业邮箱 <strong>${esc(pub.allowedDomains.map((d) => `@${d}`).join(" / "))}</strong> 与飞书免审直通；其他外部邮箱验证后将进入<strong>人工审批</strong>${pub.rejectPlusAlias ? "（不支持含 + 别名）" : ""}</div>`;
+      } else {
+        domainHint.innerHTML = `<div>外部邮箱验证后将进入<strong>管理员审批</strong>，通过后可领取网关 Key${pub.rejectPlusAlias ? "（不支持含 + 别名）" : ""}</div>`;
+      }
+      domainHint.hidden = false;
+    } else if (pub.allowedDomains?.length) {
+      $("login-email-label").textContent = "公司邮箱地址";
+      $("login-email").placeholder = `name@${pub.allowedDomains[0]}`;
       domainHint.innerHTML = `<div>仅支持企业邮箱：<strong>${esc(pub.allowedDomains.map((d) => `@${d}`).join(" / "))}</strong>${pub.rejectPlusAlias ? "（不支持含 + 别名）" : ""}</div>`;
       domainHint.hidden = false;
     } else {
@@ -214,14 +227,22 @@
     const m = sess.member;
     $("user-greeting").textContent = `你好，${u.displayName || u.email || "成员"}`;
     $("user-email").textContent = u.email || u.identityKey;
-    $("user-badges").innerHTML = (u.authMethods || []).map((c) => {
+    const userBadges = (u.authMethods || []).map((c) => {
       if (c === "email") return `<span class="badge badge-accent">邮箱已验证</span>`;
       if (c === "feishu") return `<span class="badge badge-success">飞书已绑定</span>`;
+      if (c === "admin_bind") return `<span class="badge badge-neutral">管理员关联</span>`;
       return `<span class="badge badge-neutral">${esc(c)}</span>`;
-    }).join("");
+    });
+    if (u.isExternal || m?.isExternal) {
+      userBadges.unshift(`<span class="badge badge-warning">外部邮箱</span>`);
+    }
+    $("user-badges").innerHTML = userBadges.join("");
 
     // Reveal panel if fresh secret exists
     if (state.revealedSecret) {
+      $("revealed-secret-title").textContent = state.revealedKeyName
+        ? `请立即复制保存「${state.revealedKeyName}」的完整密钥！`
+        : "请立即复制保存完整密钥！";
       $("revealed-secret").textContent = state.revealedSecret;
       $("secret-reveal").hidden = false;
     } else {
@@ -235,13 +256,13 @@
     $("guide-card").hidden = true;
 
     const st = m?.status || "unclaimed";
-    if (st === "disabled" || st === "resigned" || st === "rejected" || m?.disabled) {
+    if (st === "disabled" || st === "resigned" || st === "rejected") {
       const msg =
         st === "resigned"
           ? "您的账号在飞书通讯录中处于离职/冻结状态，关联密钥已停用。"
           : st === "rejected"
             ? "您的密钥领取申请未通过审批，请联系团队管理员。"
-            : "您的网关 Key 当前已被管理员停用，如需恢复请联系团队管理员。";
+            : "您的账号及名下网关 Key 当前已被管理员停用，如需恢复请联系团队管理员。";
       $("blocked-banner").textContent = msg;
       $("state-blocked").hidden = false;
       return;
@@ -252,23 +273,110 @@
       return;
     }
 
-    if (!m?.keyId || m?.keyMissingInMagpie) {
+    const keys = Array.isArray(m?.keys) ? m.keys : [];
+    const liveKeys = keys.filter((k) => k.existsInMagpie);
+
+    if (liveKeys.length === 0) {
+      const needsApproval = Boolean(m?.needsApproval ?? state.pub?.approvalRequired);
+      const extHint = $("external-approval-hint");
+      if (needsApproval) {
+        extHint.textContent = m?.isExternal
+          ? "您的邮箱属于外部域名，点击下方按钮提交申请后，由管理员选择权限分组并批准后即可领取。"
+          : "当前已开启人工审批，提交申请并经管理员批准后即可领取网关 Key。";
+        extHint.hidden = false;
+      } else {
+        extHint.hidden = true;
+      }
       renderTemplateSummary();
-      $("btn-claim").textContent = state.pub?.approvalRequired ? "提交领取申请" : "立即领取我的网关 Key";
-      $("btn-claim").disabled = !state.pub?.groupReady && !state.pub?.approvalRequired;
+      $("claim-label-field").hidden = needsApproval;
+      $("claim-desc").textContent = m?.approvedGroup
+        ? `您的申请已获批准，将自动加入分组「${m.approvedGroup}」（最多可创建 ${m.maxKeys || 1} 把 Key）。`
+        : `领取后自动继承分配的团队分组权限（当前个人上限 ${m?.maxKeys || state.pub?.defaultMaxKeysPerMember || 1} 把 Key）。`;
+      $("btn-claim").textContent = needsApproval ? "提交领取申请" : "立即领取我的网关 Key";
+      $("btn-claim").disabled = !state.pub?.groupReady && !needsApproval && !m?.approvedGroup;
       $("state-unclaimed").hidden = false;
       return;
     }
 
-    // Active key view
-    $("key-name").textContent = m.keyName || "—";
-    $("key-status-group").innerHTML = `<span class="badge badge-success">运行中</span> <span class="badge badge-accent">${esc(m.keyGroup || "默认")}</span>`;
-    $("key-masked").textContent = m.keyMasked || m.keyId;
-    const sp = m.live?.spend;
-    $("key-spend").textContent = sp ? `${fmtUsd(sp.today ?? sp.day)} / ${fmtUsd(sp.month)}` : "—";
-    $("btn-rotate").hidden = state.pub?.allowSelfRotate === false;
+    // Active keys list view (1:N)
+    const maxKeys = Number(m?.maxKeys || state.pub?.defaultMaxKeysPerMember || 1);
+    $("keys-heading").textContent = `我的网关 Key（${liveKeys.length}）`;
+    $("keys-quota-text").textContent = `配额 ${liveKeys.length} / ${maxKeys}`;
+    $("all-off-banner").hidden = !Boolean(m?.disabled);
+
+    const listEl = $("keys-list");
+    listEl.innerHTML = "";
+    for (const k of keys) {
+      const card = document.createElement("div");
+      card.className = "key-card";
+      const sp = k.live?.spend;
+      const spendText = sp ? `${fmtUsd(sp.today ?? sp.day)} / ${fmtUsd(sp.month)}` : "—";
+      const statusHtml = !k.existsInMagpie
+        ? `<span class="badge badge-warning">已删除</span>`
+        : k.off
+          ? `<span class="badge badge-danger">已停用</span>`
+          : `<span class="badge badge-success">运行中</span>`;
+      const canRotate = state.pub?.allowSelfRotate !== false && k.existsInMagpie && !k.off;
+
+      card.innerHTML = `
+        <div class="key-card-head">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="key-card-title">${esc(k.keyName || k.keyId)}</span>
+            ${k.label ? `<span class="badge badge-neutral">${esc(k.label)}</span>` : ""}
+            ${statusHtml}
+            <span class="badge badge-accent">${esc(k.keyGroup || "默认")}</span>
+          </div>
+          ${canRotate ? `<button type="button" class="btn btn-secondary btn-xs" data-rotate-id="${esc(k.keyId)}">重新生成 Key</button>` : ""}
+        </div>
+        <div class="key-card-meta">
+          <span class="mono">${esc(k.keyMasked || k.keyId)}</span>
+          <span>今日 / 本月：<strong class="mono">${esc(spendText)}</strong></span>
+        </div>
+      `;
+
+      card.querySelector("[data-rotate-id]")?.addEventListener("click", async () => {
+        await handleRotateKey(k);
+      });
+      listEl.appendChild(card);
+    }
+
+    const canCreateMore = Boolean(m?.canCreateMore) && Boolean(state.pub?.groupReady || m?.approvedGroup);
+    $("add-key-box").hidden = !canCreateMore;
+    const fullHint = $("quota-full-hint");
+    if (!canCreateMore && liveKeys.length >= maxKeys) {
+      fullHint.textContent = maxKeys > 1
+        ? `已达个人网关 Key 上限（${liveKeys.length}/${maxKeys}），如需更多请联系管理员调高配额。`
+        : "如需额外网关 Key（如区分设备或项目），请联系管理员为您调高个人 Key 配额。";
+      fullHint.hidden = false;
+    } else {
+      fullHint.hidden = true;
+    }
+
     $("state-active").hidden = false;
     $("guide-card").hidden = !state.pub?.gatewayPublicUrl;
+  }
+
+  async function handleRotateKey(k) {
+    const ok = await confirmModal(
+      `重新生成「${k.keyName || k.keyId}」`,
+      "重新生成后，这把 Key 的旧密钥将立即失效，其他 Key 不受影响。您需要在客户端中替换为新密钥，确定继续？",
+      "确认重置",
+      true,
+    );
+    if (!ok) return;
+    const errEl = $("dash-error");
+    errEl.hidden = true;
+    try {
+      const r = await api("POST", "api/key/rotate", { keyId: k.keyId });
+      state.session = r.state;
+      state.revealedSecret = r.secret || "";
+      state.revealedKeyName = r.key?.name || k.keyName || "";
+      renderSession();
+      showToast("已生成新密钥，旧密钥已失效");
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
   }
 
   async function boot() {
@@ -350,10 +458,13 @@
       errEl.hidden = true;
       $("btn-claim").disabled = true;
       try {
-        const r = await api("POST", "api/key/claim", {});
+        const label = $("claim-label")?.value?.trim() || "";
+        const r = await api("POST", "api/key/claim", { label });
         state.session = r.state;
         if (r.secret) {
           state.revealedSecret = r.secret;
+          state.revealedKeyName = r.key?.name || "";
+          if ($("claim-label")) $("claim-label").value = "";
           showToast("网关 Key 领取成功，请立即复制保存！");
         } else if (r.pendingApproval) {
           showToast("申请已提交，请等待管理员审批");
@@ -367,34 +478,37 @@
       }
     });
 
-    $("btn-rotate").addEventListener("click", async () => {
-      const ok = await confirmModal(
-        "重新生成网关 Key",
-        "重新生成后，旧的网关 Key 将立即失效，您需要在本地 Magpie 或客户端中替换成新密钥。确定继续？",
-        "确认重置",
-        true,
-      );
-      if (!ok) return;
+    const handleAddExtraKey = async () => {
       const errEl = $("dash-error");
       errEl.hidden = true;
-      $("btn-rotate").disabled = true;
+      $("btn-add-key").disabled = true;
       try {
-        const r = await api("POST", "api/key/rotate", {});
+        const label = $("new-key-label")?.value?.trim() || "";
+        const r = await api("POST", "api/key/claim", { label });
         state.session = r.state;
-        state.revealedSecret = r.secret || "";
+        if (r.secret) {
+          state.revealedSecret = r.secret;
+          state.revealedKeyName = r.key?.name || "";
+          if ($("new-key-label")) $("new-key-label").value = "";
+          showToast("新网关 Key 已创建，请立即复制保存！");
+        }
         renderSession();
-        showToast("已生成新密钥，旧密钥已失效");
       } catch (err) {
         errEl.textContent = err.message;
         errEl.hidden = false;
       } finally {
-        $("btn-rotate").disabled = false;
+        $("btn-add-key").disabled = false;
       }
+    };
+    $("btn-add-key").addEventListener("click", handleAddExtraKey);
+    $("new-key-label").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") handleAddExtraKey();
     });
 
     $("btn-copy-secret").addEventListener("click", () => copyText(state.revealedSecret));
     $("btn-dismiss-secret").addEventListener("click", () => {
       state.revealedSecret = "";
+      state.revealedKeyName = "";
       renderSession();
     });
 
@@ -419,6 +533,7 @@
       } catch { /* ignore */ }
       state.session = { authenticated: false };
       state.revealedSecret = "";
+      state.revealedKeyName = "";
       renderSession();
     });
   }

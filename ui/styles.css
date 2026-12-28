@@ -444,6 +444,8 @@ tr:hover td { background: rgba(128, 128, 128, 0.04); }
 .modal-card {
   width: 100%;
   max-width: 500px;
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -760,12 +762,15 @@ tr:hover td { background: rgba(128, 128, 128, 0.04); }
   margin-left: auto;
 }
 .hist-modal-scroll {
-  max-height: 62vh;
+  max-height: 58vh;
   overflow-y: auto;
   padding-right: 4px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+.hist-modal-scroll > * {
+  flex: 0 0 auto;
 }
 .acc-stat-grid {
   display: flex;
@@ -795,7 +800,7 @@ tr:hover td { background: rgba(128, 128, 128, 0.04); }
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  overflow: hidden;
+  flex: 0 0 auto;
 }
 .hist-run-card > summary {
   list-style: none;

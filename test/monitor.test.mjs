@@ -393,13 +393,14 @@ test("v0.3.0 Unified Hub (/_hub compat + logged-in overview), Degradation Alert 
     const bobSid = await loginEmail("bob@partner.org");
     sentEmails.length = 0; // clear OTP emails
 
-    // Alice's unified overview excludes the !@grp_claude quota card via login hash<->email alias!
+    // Alice's unified overview excludes BOTH the !@grp_claude quota card AND claude/* models (zero active claude accounts left)!
     const aliceOvRes = await fetch(`${portalBase}/api/hub/overview`, {
       headers: { Cookie: `magpie_portal_sid=${aliceSid}` },
     });
     assert.equal(aliceOvRes.status, 200);
     const aliceOv = await aliceOvRes.json();
-    assert.equal(aliceOv.models.length, 3);
+    assert.equal(aliceOv.models.length, 2);
+    assert.equal(aliceOv.models.some((m) => m.provider === "claude"), false);
     assert.equal(aliceOv.quotas.cards.some((c) => c.provider === "claude"), false);
     assert.equal(aliceOv.quotas.cards.some((c) => c.provider === "codex"), true);
 

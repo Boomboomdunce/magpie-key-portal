@@ -195,10 +195,10 @@ function startMockFeishuForPortal() {
     for await (const c of req) chunks.push(c);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
 
-    if (req.method === "POST" && u.pathname === "/oauth/v3/token") {
-      if (!body.code_verifier) {
+    if (req.method === "POST" && u.pathname === "/authen/v2/oauth/token") {
+      if (!body.code_verifier || body.code === "code_rejected") {
         res.writeHead(400, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ code: 20049, error: "missing verifier" }));
+        return res.end(JSON.stringify({ code: 20049, error: "invalid_grant", error_description: "PKCE code challenge failed." }));
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ code: 0, access_token: `tok_${body.code}`, expires_in: 7200 }));
@@ -230,7 +230,7 @@ function startMockFeishuForPortal() {
         setResigned: (openId, val) => userStates.set(openId, { is_resigned: val, is_frozen: false, is_exited: false, is_activated: !val }),
         endpoints: {
           authorizeUrl: `${base}/authorize`,
-          tokenUrl: `${base}/oauth/v3/token`,
+          tokenUrl: `${base}/authen/v2/oauth/token`,
           userInfoUrl: `${base}/authen/v1/user_info`,
           tenantTokenUrl: `${base}/auth/v3/tenant_access_token/internal`,
           contactUserBaseUrl: `${base}/contact/v3/users`,
@@ -483,6 +483,28 @@ test("End-to-end dual-port isolation, template groups, Email OTP, Feishu unifica
       headers: { Cookie: `magpie_portal_oauth=${wtState}` },
     });
     assert.equal(wtCb.status, 403);
+
+    // Every failed sign-in leaves one audit row
+    const rejStart = await fetch(`${portalBase}/api/feishu/start`, { redirect: "manual" });
+    const rejState = new URL(rejStart.headers.get("location")).searchParams.get("state");
+    const rejCb = await fetch(`${portalBase}/api/feishu/callback?code=code_rejected&state=${rejState}`, {
+      redirect: "manual",
+      headers: { Cookie: `magpie_portal_oauth=${rejState}` },
+    });
+    assert.equal(rejCb.status, 400);
+    const cancelCb = await fetch(`${portalBase}/api/feishu/callback?error=access_denied`);
+    assert.equal(cancelCb.status, 400);
+    const loginAudits = () => runtime.db.listAudits(500).filter((a) => a.action.startsWith("feishu_login"));
+    const [cancelled, rejected, denied, ...extra] = loginAudits();
+    assert.equal(extra.length, 0);
+    assert.deepEqual([denied.action, denied.actor, denied.target, denied.ok], ["feishu_login_denied", "out@company.test", "corp_evil", 0]);
+    assert.deepEqual([rejected.action, rejected.actor, rejected.ok], ["feishu_login_failed", "anonymous", 0]);
+    assert.match(rejected.detail, /20049.*PKCE code challenge failed/);
+    assert.equal(cancelled.detail, "authorize_error: access_denied");
+
+    // An unauthenticated caller can't grow the audit log without bound
+    for (let i = 0; i < 40; i++) await (await fetch(`${portalBase}/api/feishu/callback?error=flood`)).text();
+    assert.equal(loginAudits().length, 30);
 
     // Valid Alice Feishu callback links open_id & keeps exact same key_id
     const cbRes = await fetch(`${portalBase}/api/feishu/callback?code=code_alice&state=${oauthState}`, {

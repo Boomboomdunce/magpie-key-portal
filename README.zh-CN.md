@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-面向共享 [Magpie](https://usemagpie.ai) 网关团队的一体化页面插件：集 **成员自助发 Key（SMTP 465/587 邮箱验证码 & 飞书/Lark OAuth v3 PKCE）**、**内置模型/额度/健康总览**、**模型降级邮件告警订阅** 与 **定时自动指纹巡检** 于一体，**零外部 npm 依赖**（原生兼容 Bun 与 Node.js ≥ 22.5）。
+面向共享 [Magpie](https://usemagpie.ai) 网关团队的一体化页面插件：集 **成员自助发 Key（SMTP 465/587 邮箱验证码 & 飞书/Lark OAuth PKCE）**、**内置模型/额度/健康总览**、**模型降级邮件告警订阅** 与 **定时自动指纹巡检** 于一体，**零外部 npm 依赖**（原生兼容 Bun 与 Node.js ≥ 22.5）。
 
 ## 核心特性
 
@@ -16,7 +16,7 @@
 - **双通道统一身份 + 外部邮箱审批 + 1 人多 Key**
   - **企业邮箱验证码**：原生零依赖 SMTP 客户端，支持 **SMTPS (465)** 与 **STARTTLS (587)**、`AUTH PLAIN` / `AUTH LOGIN`、内置测试发信、精确域名白名单、禁止 `+` 子地址别名、分邮箱与分 IP 限流。
   - **外部邮箱自动转审批**：可配置「内部域名 / 飞书免审直通 + 外部邮箱验证后自动进人工审批」，管理员审批时可为外部人员指定单独的模板分组（如外部访客组）与个人 Key 上限。
-  - **飞书 / Lark OAuth**：遵循最新 OAuth v3 (`accounts.feishu.cn/oauth/v3/token`) + PKCE `S256`、`state` Cookie 绑定、企业邮箱 (`enterprise_email` / `email`) 与租户 ID (`tenant_key`) 校验、通讯录离职/冻结巡检自动停用该成员名下**全部** Key。
+  - **飞书 / Lark OAuth**：OAuth + PKCE `S256`（换 Token 走 v2 接口，因为 v3 会对正确的 PKCE 返回 20049；登录失败写入审计日志）、`state` Cookie 绑定、企业邮箱 (`enterprise_email` / `email`) 与租户 ID (`tenant_key`) 校验、通讯录离职/冻结巡检自动停用该成员名下**全部** Key。
   - **1 人多 Key 配额管理**：支持全局默认每人最多 Key 数 + 后台按个人调高配额；员工可在门户按用途标签自助创建多把 Key（如 `alice-work`、`alice-ci`）并逐把重置；管理员可将多把存量 Key 归集到同一成员名下。
 - **与 Magpie 原生 Key Groups 深度集成**
   - 仅调用 Magpie 官方本机 Management API (`/v1/magpie/admin/gateway-keys/*`)，不直接改写 `caller-keys.json`。

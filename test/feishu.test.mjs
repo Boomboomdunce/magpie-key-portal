@@ -26,7 +26,7 @@ function startMockFeishu() {
     for await (const c of req) chunks.push(c);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
 
-    if (req.method === "POST" && u.pathname === "/oauth/v3/token") {
+    if (req.method === "POST" && u.pathname === "/authen/v2/oauth/token") {
       if (body.client_id !== "cli_test" || body.client_secret !== "sec_test") {
         res.writeHead(400, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ code: 20002, error: "invalid_client", error_description: "bad secret" }));
@@ -92,7 +92,7 @@ function startMockFeishu() {
         setExpectedChallenge: (c) => { expectedChallenge = c; },
         endpoints: {
           authorizeUrl: `${base}/authorize`,
-          tokenUrl: `${base}/oauth/v3/token`,
+          tokenUrl: `${base}/authen/v2/oauth/token`,
           userInfoUrl: `${base}/authen/v1/user_info`,
           tenantTokenUrl: `${base}/auth/v3/tenant_access_token/internal`,
           contactUserBaseUrl: `${base}/contact/v3/users`,
@@ -103,19 +103,19 @@ function startMockFeishu() {
   });
 }
 
-test("Feishu & Lark default endpoints map to OAuth v3 and official hosts", () => {
+test("Feishu & Lark default endpoints map to OAuth v2 tokens and official hosts", () => {
   const f = feishuEndpoints("feishu");
   assert.equal(f.authorizeUrl, "https://accounts.feishu.cn/open-apis/authen/v1/authorize");
-  assert.equal(f.tokenUrl, "https://accounts.feishu.cn/oauth/v3/token");
+  assert.equal(f.tokenUrl, "https://open.feishu.cn/open-apis/authen/v2/oauth/token");
   assert.equal(f.userInfoUrl, "https://open.feishu.cn/open-apis/authen/v1/user_info");
 
   const l = feishuEndpoints("lark");
   assert.equal(l.authorizeUrl, "https://accounts.larksuite.com/open-apis/authen/v1/authorize");
-  assert.equal(l.tokenUrl, "https://accounts.larksuite.com/oauth/v3/token");
+  assert.equal(l.tokenUrl, "https://open.larksuite.com/open-apis/authen/v2/oauth/token");
   assert.equal(l.userInfoUrl, "https://open.larksuite.com/open-apis/authen/v1/user_info");
 });
 
-test("Feishu OAuth v3 PKCE S256 token exchange, user_info, and Contact v3 offboarding checks", async () => {
+test("Feishu OAuth PKCE S256 token exchange, user_info, and Contact v3 offboarding checks", async () => {
   const mock = await startMockFeishu();
   try {
     const feishu = { platform: "feishu", appId: "cli_test", appSecret: "sec_test", oauthScopes: "contact:user.email:readonly" };

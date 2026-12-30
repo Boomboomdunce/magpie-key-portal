@@ -218,9 +218,11 @@
         ${verOptionsHtml}
       </div>
       <div class="pelican-frame-wrap">
-        <iframe id="pel-modal-iframe" class="pelican-frame" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+        <iframe id="pel-modal-iframe" class="pelican-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" src="artwork-frame"></iframe>
       </div>
     `;
+    const frame = $("pel-modal-iframe");
+    const frameReady = new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }));
 
     const act = $("modal-actions");
     act.innerHTML = "";
@@ -257,11 +259,9 @@
       try {
         const qs = `model=${encodeURIComponent(pelItem.model.id)}&version=${encodeURIComponent(vid)}`;
         const art = await api("GET", `api/hub/pelican-artwork?${qs}`);
-        const html = buildPelicanSrcDoc(art.kind, art.code);
-        const bytes = new TextEncoder().encode(html);
-        let bin = "";
-        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-        $("pel-modal-iframe").src = `data:text/html;charset=utf-8;base64,${btoa(bin)}`;
+        await frameReady;
+        // "*": the frame's origin is opaque. Its window is gone when the modal moved on meanwhile.
+        frame.contentWindow?.postMessage(buildPelicanSrcDoc(art.kind, art.code), "*");
         const verTag = versions.length ? `版本 ${curIdx + 1}/${versions.length}` : "最新版";
         const srcTag = art.source === "scheduled" ? "定时巡检" : art.source ? "手动触发" : "";
         $("pel-modal-meta").textContent = [
@@ -878,21 +878,21 @@
   function renderSubModelChips() {
     const wrap = $("sub-model-chips");
     if (!wrap) return;
-    const models = state.hubOverview?.models || [];
+    const models = state.subscription?.availableModels || [];
     if (!models.length) {
       wrap.innerHTML = `<span class="muted-xs">暂无可选模型</span>`;
       return;
     }
     wrap.innerHTML = "";
-    for (const m of models) {
+    for (const id of models) {
       const chip = document.createElement("button");
       chip.type = "button";
-      const on = state.selectedSubModels.has(m.id);
+      const on = state.selectedSubModels.has(id);
       chip.className = `chip${on ? " active" : ""}`;
-      chip.textContent = m.id;
+      chip.textContent = id;
       chip.addEventListener("click", () => {
-        if (state.selectedSubModels.has(m.id)) state.selectedSubModels.delete(m.id);
-        else state.selectedSubModels.add(m.id);
+        if (state.selectedSubModels.has(id)) state.selectedSubModels.delete(id);
+        else state.selectedSubModels.add(id);
         renderSubModelChips();
       });
       wrap.appendChild(chip);
@@ -901,10 +901,7 @@
 
   async function loadMemberSubscription() {
     try {
-      const [sub] = await Promise.all([
-        api("GET", "api/subscriptions"),
-        state.hubOverview ? Promise.resolve() : loadMemberHubOverview().catch(() => {}),
-      ]);
+      const sub = await api("GET", "api/subscriptions");
       state.subscription = sub;
       renderMemberSubscription(sub);
     } catch (err) {
@@ -1050,7 +1047,7 @@
 
   function renderTemplateSummary() {
     const box = $("template-preview");
-    const tpl = state.pub?.templateSummary;
+    const tpl = state.session?.templateSummary;
     if (!tpl) { box.hidden = true; return; }
     const modelsDesc = tpl.models?.length ? `${tpl.models.length} 组模型规则` : "全部模型";
     const limDesc = tpl.limit
@@ -1410,7 +1407,6 @@
     });
     $("sub-scope-custom")?.addEventListener("change", () => {
       $("sub-custom-models-wrap").hidden = false;
-      if (!state.hubOverview) loadMemberHubOverview();
     });
     $("btn-save-sub")?.addEventListener("click", async () => {
       const msg = $("sub-save-msg");

@@ -494,6 +494,7 @@
     if (!st.magpieOk) warns.push("Magpie 管理连接未就绪");
     if (!st.defaultGroupReady) warns.push("尚未配置有效的默认注册模板分组");
     if (!st.emailReady && !st.feishuReady) warns.push("邮箱验证码与飞书登录通道均未启用");
+    if (st.feishuReady && !(c.feishu.allowedTenantKeys || []).length) warns.push("飞书登录未配置允许的 tenant_key，目前会拒绝所有飞书登录");
     showGlobalBanner(warns.length ? `待完成配置：${warns.join("；")}。` : "", "warning");
 
     // Admin Key badge
@@ -512,6 +513,7 @@
     $("cfg-allow-self-rotate").checked = c.allowSelfRotate !== false;
     $("cfg-show-template-summary").checked = c.showTemplateSummary !== false;
     $("cfg-trust-proxy").checked = c.trustProxy !== false;
+    $("cfg-trusted-hops").value = String(c.trustedProxyHops || 1);
 
     // Runtime panel
     $("rt-admin-port").textContent = `127.0.0.1:${rt.adminPort}`;
@@ -1140,8 +1142,8 @@
           try {
             await api("POST", `api/members/${m.id}/toggle`, { keyId, enabled: nextOn });
             showToast(nextOn ? "已启用该 Key" : "已停用该 Key");
-            await Promise.all([loadMembers(), loadOverview()]);
           } catch (err) { showToast(err.message); }
+          await Promise.all([loadMembers(), loadOverview()]);
         });
       });
 
@@ -1223,10 +1225,10 @@
         try {
           await api("POST", `api/members/${m.id}/toggle`, { enabled: nextOn });
           showToast(nextOn ? "已启用该成员名下全部 Key" : "已停用该成员名下全部 Key");
-          await Promise.all([loadMembers(), loadOverview()]);
         } catch (err) {
           showToast(err.message);
         }
+        await Promise.all([loadMembers(), loadOverview()]);
       });
 
       tr.querySelector('[data-act="remove"]')?.addEventListener("click", () => {
@@ -1606,6 +1608,7 @@
           allowSelfRotate: $("cfg-allow-self-rotate").checked,
           showTemplateSummary: $("cfg-show-template-summary").checked,
           trustProxy: $("cfg-trust-proxy").checked,
+          trustedProxyHops: Number($("cfg-trusted-hops").value || 1),
         };
         const newKey = $("cfg-admin-key").value.trim();
         if (newKey) patch.adminKey = newKey;
@@ -1729,7 +1732,11 @@
         const r = await api("POST", "api/feishu/sync-offboarding", { disableResigned: autoOff });
         const resigned = (r.results || []).filter((x) => x.resigned).length;
         const disabled = (r.results || []).reduce((acc, x) => acc + Number(x.disabledCount ?? (x.disabledKey ? 1 : 0)), 0);
-        showToast(`巡检完成：检查 ${r.checked} 人，异常/离职 ${resigned} 人，已停用 ${disabled} 把 Key`);
+        const failed = (r.results || []).reduce((acc, x) => acc + (x.failedKeyIds || []).length, 0);
+        showToast(
+          `巡检完成：检查 ${r.checked} 人，异常/离职 ${resigned} 人，已停用 ${disabled} 把 Key` +
+            (failed ? `；${failed} 把停用失败、目前仍可使用，系统会每分钟自动重试` : ""),
+        );
         await Promise.all([loadMembers(), loadOverview()]);
       } catch (err) {
         showToast(`巡检失败：${err.message}`);

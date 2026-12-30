@@ -137,6 +137,11 @@
             <input type="checkbox" id="cfg-trust-proxy">
             <span>信任反代头（<code>X-Forwarded-For</code> / <code>X-Forwarded-Proto</code> / <code>X-Forwarded-Host</code>，Caddy/Nginx 后建议开启）</span>
           </label>
+          <div class="field">
+            <label for="cfg-trusted-hops">门户前的反代层数</label>
+            <input type="number" id="cfg-trusted-hops" min="1" max="10" value="1">
+            <div class="hint">按 IP 限流时，从 <code>X-Forwarded-For</code> 右侧数第几个地址算作访客。只有一层 Caddy/Nginx 填 1；前面还有 CDN（如 Cloudflare）填 2。</div>
+          </div>
 
           <div class="actions-bar">
             <button type="button" class="btn btn-primary" id="btn-save-overview">保存基础设置</button>
@@ -591,8 +596,9 @@
           </div>
 
           <div class="field">
-            <label for="cfg-feishu-tenants">允许的飞书租户 ID（<code>tenant_key</code>，可选，每行一个）</label>
-            <textarea id="cfg-feishu-tenants" placeholder="留空则不限制 tenant_key（依赖企业邮箱域名校验）；填入可防止外部飞书租户串登"></textarea>
+            <label for="cfg-feishu-tenants">允许的飞书租户 ID（<code>tenant_key</code>，必填，每行一个）</label>
+            <textarea id="cfg-feishu-tenants" placeholder="留空会拒绝所有飞书登录"></textarea>
+            <div class="hint">不知道 <code>tenant_key</code>？先用本企业飞书账号在门户登录一次，被拒后，「审计日志」中 <code>feishu_login_denied</code> 记录的「目标」就是它。</div>
           </div>
 
           <div class="field">

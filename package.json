@@ -1,7 +1,7 @@
 {
   "name": "magpie-key-portal",
-  "version": "0.4.3",
-  "description": "Magpie Team Manager plugin: self-service gateway keys (Email OTP & Feishu/Lark OAuth), built-in model/quota/health overview, model degradation email alerts, and scheduled fingerprint checks.",
+  "version": "0.5.0",
+  "description": "Magpie Team Manager plugin: self-service gateway keys (Email OTP & Feishu/Lark OAuth), built-in model/quota/health overview, multi-account degradation email alerts, scheduled fingerprint checks, and built-in per-account Pelican benchmarks.",
   "type": "module",
   "main": "./index.mjs",
   "license": "MIT",
@@ -44,8 +44,8 @@
   "magpie": {
     "name": "Team Manager",
     "summary": {
-      "zh": "团队一体化管理插件：企业邮箱与飞书 OAuth 自助发 Key（支持 1 人多 Key 与外部审批）、内置模型/额度/健康总览、模型指纹/鹈鹕降级邮件告警订阅与定时自动指纹巡检。",
-      "en": "All-in-one Magpie Team Manager: Email OTP & Feishu/Lark OAuth gateway key portal (1:N keys & external approval), model/quota/health overview, degradation alert subscriptions, and scheduled fingerprint checks."
+      "zh": "团队一体化管理插件：企业邮箱与飞书 OAuth 自助发 Key（支持 1 人多 Key 与外部审批）、内置模型/额度/健康总览、按活跃账号的降级邮件告警订阅、定时指纹巡检与内置按账号鹈鹕动画巡检。",
+      "en": "All-in-one Magpie Team Manager: Email OTP & Feishu/Lark OAuth gateway key portal (1:N keys & external approval), model/quota/health overview, multi-account degradation alert subscriptions, scheduled fingerprint checks, and built-in per-account Pelican benchmarks."
     },
     "page": {
       "title": "Team Manager",

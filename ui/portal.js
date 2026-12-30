@@ -204,6 +204,7 @@
       ? `<select id="pel-ver-select">${versions.map((v, idx) => {
           const label = [
             `#${idx + 1}${idx === 0 ? " (最新)" : ""}`,
+            v.account || "默认路由",
             fmtTimeShort(v.savedAt || v.checkedAt),
             v.title || "",
             v.size ? fmtBytes(v.size) : "",
@@ -265,6 +266,7 @@
         const srcTag = art.source === "scheduled" ? "定时巡检" : art.source ? "手动触发" : "";
         $("pel-modal-meta").textContent = [
           verTag,
+          v?.account || art.account || "默认路由",
           art.title || "",
           fmtTimeFull(art.savedAt || art.checkedAt),
           art.durationMs ? `耗时 ${fmtDuration(art.durationMs)}` : "",
@@ -447,41 +449,81 @@
   function openPelicanHistoryModal(pelItem) {
     const history = Array.isArray(pelItem.history) ? pelItem.history : [];
     const versions = Array.isArray(pelItem.versions) ? pelItem.versions : [];
+    const accStats = Array.isArray(pelItem.accountsSummary) ? pelItem.accountsSummary : [];
     const sched = pelItem.schedule || {};
     const schedText = sched.enabled
-      ? `定时巡检已开启（${fmtInterval(sched.intervalMs) || "周期运行"}${sched.nextRunAt ? ` · 下次 ${fmtTimeShort(sched.nextRunAt)}` : ""}）`
+      ? `定时巡检已开启（${sched.perAccount ? "按启用账号 · " : ""}${fmtInterval(sched.intervalMs) || "周期运行"}${sched.nextRunAt ? ` · 下次 ${fmtTimeShort(sched.nextRunAt)}` : ""}）`
       : "定时巡检未开启";
+    let activeAccFilter = "__all__";
 
     $("modal-card")?.classList.add("modal-wide");
     $("modal-title").textContent = `鹈鹕巡检历史：${pelItem.model?.id || ""}（共 ${pelItem.totalHistory || history.length} 次 · ${versions.length} 个存档）`;
-    const rowsHtml = history.length
-      ? history.map((h) => {
-          const ok = h.status === "completed";
-          const srcLabel = h.source === "scheduled" ? "定时巡检" : h.source ? "手动触发" : "巡检";
-          return `
-            <div class="hist-mini-row" style="padding:8px 10px;">
-              <div class="hist-mini-left">
-                <span class="badge ${ok ? "badge-success" : "badge-danger"}">${esc(ok ? "正常" : (h.status || "失败"))}</span>
-                <span class="badge badge-neutral">${esc(srcLabel)}</span>
-                <strong style="font-size:12.5px;">${esc(h.artworkTitle || (ok ? "动画生成成功" : (h.error || "执行失败")))}</strong>
-              </div>
-              <div class="hist-mini-right mono">
-                ${h.durationMs ? `<span>${esc(fmtDuration(h.durationMs))}</span>` : ""}
-                <span>${esc(fmtTimeFull(h.endedAt || h.startedAt))}</span>
-                ${h.versionId ? `<button type="button" class="btn btn-secondary btn-xs" data-play-ver="${esc(h.versionId)}">播放该版</button>` : ""}
-              </div>
-            </div>
-          `;
-        }).join("")
-      : `<div class="muted-sm">暂无巡检历史记录。</div>`;
 
-    $("modal-body").innerHTML = `
-      <div class="muted-xs" style="margin-bottom:10px;">${esc(schedText)}</div>
-      <div class="hist-modal-scroll">${rowsHtml}</div>
-    `;
-    $("modal-body").querySelectorAll("[data-play-ver]").forEach((btn) => {
-      btn.addEventListener("click", () => openPelicanModal(pelItem, btn.dataset.playVer));
-    });
+    const renderBody = () => {
+      const filtered = activeAccFilter === "__all__"
+        ? history
+        : history.filter((h) => (h.account || "__default__") === activeAccFilter);
+
+      const pillsHtml = accStats.length > 1
+        ? `
+          <div class="acc-stat-grid">
+            <button type="button" class="acc-stat-pill${activeAccFilter === "__all__" ? " active" : ""}" data-pel-acc="__all__">
+              <span>全部记录</span>
+              <span class="badge badge-neutral">${history.length}</span>
+            </button>
+            ${accStats.map((a) => `
+              <button type="button" class="acc-stat-pill${activeAccFilter === a.key ? " active" : ""}" data-pel-acc="${esc(a.key)}">
+                <span class="mono">${esc(a.account || "默认路由")}</span>
+                ${a.accountActive === true ? `<span class="badge badge-success">启用</span>` : a.accountActive === false ? `<span class="badge badge-warning">已停</span>` : ""}
+                <span class="muted-xs mono">${a.completedCount}正 / ${a.failedCount}败</span>
+              </button>
+            `).join("")}
+          </div>
+        `
+        : "";
+
+      const rowsHtml = filtered.length
+        ? filtered.map((h) => {
+            const ok = h.status === "completed";
+            const srcLabel = h.source === "scheduled" ? "定时巡检" : h.source ? "手动触发" : "巡检";
+            const accBadge = h.account
+              ? `<span class="badge ${h.accountActive === true ? "badge-success" : h.accountActive === false ? "badge-warning" : "badge-neutral"}">${esc(h.account)}${h.accountActive === true ? " · 启用" : h.accountActive === false ? " · 已停" : ""}</span>`
+              : `<span class="badge badge-neutral">默认路由</span>`;
+            return `
+              <div class="hist-mini-row" style="padding:8px 10px;">
+                <div class="hist-mini-left">
+                  <span class="badge ${ok ? "badge-success" : "badge-danger"}">${esc(ok ? "正常" : (h.status || "失败"))}</span>
+                  ${accBadge}
+                  <span class="badge badge-neutral">${esc(srcLabel)}</span>
+                  <strong style="font-size:12.5px;">${esc(h.artworkTitle || (ok ? "动画生成成功" : (h.error || "执行失败")))}</strong>
+                </div>
+                <div class="hist-mini-right mono">
+                  ${h.durationMs ? `<span>${esc(fmtDuration(h.durationMs))}</span>` : ""}
+                  <span>${esc(fmtTimeFull(h.endedAt || h.startedAt))}</span>
+                  ${h.versionId ? `<button type="button" class="btn btn-secondary btn-xs" data-play-ver="${esc(h.versionId)}">播放该版</button>` : ""}
+                </div>
+              </div>
+            `;
+          }).join("")
+        : `<div class="muted-sm">当前筛选条件下暂无巡检历史记录。</div>`;
+
+      $("modal-body").innerHTML = `
+        <div class="muted-xs" style="margin-bottom:8px;">${esc(schedText)}</div>
+        ${pillsHtml}
+        <div class="hist-modal-scroll">${rowsHtml}</div>
+      `;
+      $("modal-body").querySelectorAll("[data-pel-acc]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeAccFilter = btn.dataset.pelAcc || "__all__";
+          renderBody();
+        });
+      });
+      $("modal-body").querySelectorAll("[data-play-ver]").forEach((btn) => {
+        btn.addEventListener("click", () => openPelicanModal(pelItem, btn.dataset.playVer));
+      });
+    };
+
+    renderBody();
 
     const act = $("modal-actions");
     act.innerHTML = "";
@@ -607,11 +649,24 @@
             }).join("")}</div>`
           : "";
 
+        const fpActives = Array.isArray(f.activeAccounts) ? f.activeAccounts : [];
+        const fpBadCnt = fpActives.filter((a) => a.verdict === "suspect").length;
+        const fpAccBadges = fpActives.length > 1
+          ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">${fpActives.map((a) => {
+              const avm = fpVerdictMeta(a.verdict);
+              return `<span class="badge ${avm.cls}" title="${esc(`${a.account || "默认"} · ${a.prediction || a.error || "—"}`)}">${esc(a.account || "默认")}：${esc(avm.label)}</span>`;
+            }).join("")}</div>`
+          : "";
+        const fpScopeTag = fpActives.length > 1 && fpBadCnt > 0
+          ? `<span class="badge badge-danger">${fpBadCnt}/${fpActives.length} 账号降级</span>`
+          : "";
+
         card.innerHTML = `
           <div class="hub-item-head">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <strong class="mono" style="font-size:13px;">${esc(f.model)}</strong>
               <span class="badge ${vm.cls}">${esc(vm.label)}</span>
+              ${fpScopeTag}
             </div>
             <button type="button" class="btn btn-secondary btn-xs" data-fp-hist="1">历史详情 (${f.totalRuns || history.length})</button>
           </div>
@@ -619,6 +674,7 @@
             ${l.prediction ? `预测：<strong>${esc(l.prediction)}</strong>${esc(prob)}<span class="muted-xs">${esc(scoreStr)}</span>` : `<span style="color:var(--danger);">${esc(l.error || "无预测结果")}</span>`}
           </div>
           ${topCands ? `<div class="muted-xs mono">候选分布：${esc(topCands)}</div>` : ""}
+          ${fpAccBadges}
           <div class="muted-xs">${esc(metaParts.join(" · "))}</div>
           ${stripHtml}
           ${miniHtml}
@@ -644,19 +700,31 @@
         const history = Array.isArray(p.history) ? p.history : [];
         const versions = Array.isArray(p.versions) ? p.versions : [];
         const sched = p.schedule || {};
+        const pelActives = Array.isArray(p.activeAccounts) ? p.activeAccounts : [];
+        const pelBadCnt = pelActives.filter((a) => a.status && a.status !== "completed" && a.status !== "idle" && a.status !== "running").length;
+        const pelAccBadges = pelActives.length > 0
+          ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">${pelActives.map((a) => {
+              const aOk = a.status === "completed";
+              return `<span class="badge ${aOk ? "badge-success" : "badge-danger"}" title="${esc(`${a.account || "默认"} · ${a.artworkTitle || a.error || "—"}`)}">${esc(a.account || "默认")}：${aOk ? "正常" : "失败"}</span>`;
+            }).join("")}</div>`
+          : "";
+        const pelScopeTag = pelActives.length > 1 && pelBadCnt > 0
+          ? `<span class="badge badge-danger">${pelBadCnt}/${pelActives.length} 账号异常</span>`
+          : "";
+
         const metaParts = [
           p.artworkKind ? p.artworkKind.toUpperCase() : "",
           p.artworkSize ? fmtBytes(p.artworkSize) : "",
           fmtTimeShort(p.checkedAt),
           `${versions.length} 个存档`,
-          sched.enabled ? `${fmtInterval(sched.intervalMs) || "定时"}${sched.nextRunAt ? ` · 下次 ${fmtTimeShort(sched.nextRunAt)}` : ""}` : "",
+          sched.enabled ? `${sched.perAccount ? "按账号 · " : ""}${fmtInterval(sched.intervalMs) || "定时"}${sched.nextRunAt ? ` · 下次 ${fmtTimeShort(sched.nextRunAt)}` : ""}` : "",
         ].filter(Boolean);
 
         const stripRuns = history.slice(0, 24).reverse();
         const stripHtml = stripRuns.length
           ? `<div class="hist-strip" title="近 ${stripRuns.length} 次巡检趋势（从旧到新）">${stripRuns.map((h) => {
               const hOk = h.status === "completed";
-              const tip = `${fmtTimeFull(h.endedAt || h.startedAt)} · ${hOk ? "正常" : (h.status || "失败")}${h.durationMs ? ` · ${fmtDuration(h.durationMs)}` : ""}${h.artworkTitle ? ` · ${h.artworkTitle}` : ""}`;
+              const tip = `${fmtTimeFull(h.endedAt || h.startedAt)} · ${hOk ? "正常" : (h.status || "失败")}${h.account ? ` · ${h.account}` : ""}${h.durationMs ? ` · ${fmtDuration(h.durationMs)}` : ""}${h.artworkTitle ? ` · ${h.artworkTitle}` : ""}`;
               return `<button type="button" class="hist-dot ${hOk ? "completed" : "failed"}" data-pel-dot="${esc(h.versionId || "")}" title="${esc(tip)}"></button>`;
             }).join("")}</div>`
           : "";
@@ -670,6 +738,7 @@
                 <div class="hist-mini-row">
                   <div class="hist-mini-left">
                     <span class="badge ${hOk ? "badge-success" : "badge-danger"}">${esc(hOk ? "正常" : (h.status || "失败"))}</span>
+                    ${h.account ? `<span class="muted-xs mono">${esc(h.account)}${h.accountActive === false ? " (已停)" : ""}</span>` : ""}
                     ${srcTag ? `<span class="muted-xs">${esc(srcTag)}</span>` : ""}
                     <span style="overflow:hidden;text-overflow:ellipsis;">${esc(h.artworkTitle || (hOk ? "生成成功" : (h.error || "失败")))}</span>
                   </div>
@@ -688,6 +757,7 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <strong class="mono" style="font-size:13px;">${esc(p.model?.id || "")}</strong>
               <span class="badge ${ok ? "badge-success" : "badge-warning"}">${esc(ok ? "正常" : (p.status || "未知"))}</span>
+              ${pelScopeTag}
             </div>
             <div style="display:flex;gap:6px;">
               ${history.length ? `<button type="button" class="btn btn-ghost btn-xs" data-pel-hist="1">巡检历史 (${p.totalHistory || history.length})</button>` : ""}
@@ -695,6 +765,7 @@
             </div>
           </div>
           <div style="font-size:12.5px;">${esc(p.artworkTitle || p.error || "暂无作品标题")}</div>
+          ${pelAccBadges}
           <div class="muted-xs">${esc(metaParts.join(" · "))}</div>
           ${stripHtml}
           ${miniHtml}

@@ -241,7 +241,7 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">鹈鹕骑车动画（Pelican Lab）</h2>
-                  <p class="card-desc">展示定时巡检排期、历史巡检记录与存档版本，支持逐版回看动画效果。</p>
+                  <p class="card-desc">支持按每个启用账号分别实测与存档，展示排期、历史记录与各账号动画版本回看。</p>
                 </div>
               </div>
               <div id="hub-pelican-list" class="hub-detail-grid">
@@ -299,15 +299,15 @@
               <div id="sub-options-box" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
                 <label class="check-row">
                   <input type="checkbox" id="sub-notify-fp" checked>
-                  <span>模型指纹判定疑似降级（<code>suspect</code>）时发送邮件</span>
+                  <span>任意启用账号模型指纹疑似降级（<code>suspect</code>）时发送邮件（标明受影响账号比例，如 1/2）</span>
                 </label>
                 <label class="check-row">
                   <input type="checkbox" id="sub-notify-pelican">
-                  <span>鹈鹕定时巡检（Pelican Lab）失败时发送邮件</span>
+                  <span>任意启用账号鹈鹕定时巡检失败时发送邮件（标明受影响账号比例）</span>
                 </label>
                 <label class="check-row">
                   <input type="checkbox" id="sub-notify-recovery" checked>
-                  <span>模型恢复正常时发送恢复通知</span>
+                  <span>全部可用启用账号恢复正常时发送恢复通知</span>
                 </label>
 
                 <div class="field" style="margin-top:12px;">

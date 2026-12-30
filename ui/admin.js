@@ -13,6 +13,7 @@
     selectedModels: new Set(),
     selectedAccounts: new Set(),
     selectedSchedModels: new Set(),
+    selectedPelicanModels: new Set(),
     activeTab: "overview",
   };
 
@@ -184,6 +185,163 @@
       html: buildHtml(),
       wide: true,
       actions: [{ label: "关闭", cls: "btn-primary", onClick: () => {} }],
+    });
+    rebind();
+  }
+
+  function buildPelicanSrcDoc(kind, code) {
+    if (kind === "svg") {
+      return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;background:#0d1117;overflow:hidden;}svg{max-width:100%;max-height:100%;}</style></head><body>${code}</body></html>`;
+    }
+    return code;
+  }
+
+  function fmtBytes(n) {
+    const v = Number(n || 0);
+    if (!Number.isFinite(v) || v <= 0) return "";
+    if (v < 1024) return `${v} B`;
+    return `${(v / 1024).toFixed(1)} KB`;
+  }
+
+  function openAdminPelicanPreviewModal(p, initialVersionId = "") {
+    const versions = Array.isArray(p.versions) ? p.versions : [];
+    let curIdx = Math.max(0, versions.findIndex((v) => v.id === initialVersionId));
+    const verOptionsHtml = versions.length > 1
+      ? `<select id="admin-pel-ver-sel">${versions.map((v, idx) => {
+          const label = [
+            `#${idx + 1}${idx === 0 ? " (最新)" : ""}`,
+            v.account || "默认路由",
+            fmtTime(v.savedAt || v.checkedAt),
+            v.title || "",
+          ].filter(Boolean).join(" · ");
+          return `<option value="${idx}" ${idx === curIdx ? "selected" : ""}>${esc(label)}</option>`;
+        }).join("")}</select>`
+      : "";
+
+    showModal({
+      title: `鹈鹕动画预览：${p.model?.id || ""}`,
+      wide: true,
+      html: `
+        <div class="pel-toolbar">
+          <div class="muted-xs" id="admin-pel-meta">加载中…</div>
+          ${verOptionsHtml}
+        </div>
+        <div class="pelican-frame-wrap">
+          <iframe id="admin-pel-iframe" class="pelican-frame" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+        </div>
+      `,
+      actions: [
+        ...(Array.isArray(p.history) && p.history.length
+          ? [{ label: `巡检历史 (${p.totalHistory || p.history.length})`, cls: "btn-ghost", onClick: () => setTimeout(() => openAdminPelicanHistoryModal(p), 0) }]
+          : []),
+        { label: "关闭", cls: "btn-primary", onClick: () => {} },
+      ],
+    });
+
+    const loadVer = async () => {
+      const v = versions[curIdx];
+      const vid = v ? v.id : "latest";
+      const metaEl = $("admin-pel-meta");
+      const iframe = $("admin-pel-iframe");
+      if (!metaEl || !iframe) return;
+      metaEl.textContent = "正在加载作品…";
+      try {
+        const qs = `model=${encodeURIComponent(p.model.id)}&version=${encodeURIComponent(vid)}`;
+        const art = await api("GET", `api/monitor/pelican-artwork?${qs}`);
+        const html = buildPelicanSrcDoc(art.kind, art.code);
+        const bytes = new TextEncoder().encode(html);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        iframe.src = `data:text/html;charset=utf-8;base64,${btoa(bin)}`;
+        metaEl.textContent = [
+          versions.length ? `版本 ${curIdx + 1}/${versions.length}` : "最新版",
+          art.account || "默认路由",
+          art.title || "",
+          fmtTime(art.savedAt || art.checkedAt),
+          art.durationMs ? `耗时 ${fmtDur(art.durationMs)}` : "",
+          art.size ? fmtBytes(art.size) : "",
+        ].filter(Boolean).join(" · ");
+      } catch (err) {
+        metaEl.textContent = `加载失败：${err.message}`;
+      }
+    };
+
+    $("admin-pel-ver-sel")?.addEventListener("change", (e) => {
+      curIdx = Number(e.target.value || 0);
+      loadVer();
+    });
+    loadVer();
+  }
+
+  function openAdminPelicanHistoryModal(p) {
+    const history = Array.isArray(p.history) ? p.history : [];
+    const accStats = Array.isArray(p.accountsSummary) ? p.accountsSummary : [];
+    let filterKey = "__all__";
+
+    const buildHtml = () => {
+      const filtered = filterKey === "__all__"
+        ? history
+        : history.filter((r) => (r.account || "__default__") === filterKey);
+      const pills = accStats.length > 1
+        ? `<div class="acc-stat-grid">
+            <button type="button" class="acc-stat-pill${filterKey === "__all__" ? " active" : ""}" data-paf="__all__">全部 (${history.length})</button>
+            ${accStats.map((a) => `
+              <button type="button" class="acc-stat-pill${filterKey === a.key ? " active" : ""}" data-paf="${esc(a.key)}">
+                <span class="mono">${esc(a.account || "默认路由")}</span>
+                ${a.accountActive === true ? `<span class="badge badge-success">启用</span>` : a.accountActive === false ? `<span class="badge badge-warning">已停</span>` : ""}
+                <span class="muted-xs mono">${a.completedCount}正/${a.failedCount}败</span>
+              </button>
+            `).join("")}
+          </div>`
+        : "";
+      const rows = filtered.length
+        ? filtered.map((h) => {
+            const ok = h.status === "completed";
+            const accBadge = h.account
+              ? `<span class="badge ${h.accountActive === true ? "badge-success" : h.accountActive === false ? "badge-warning" : "badge-neutral"}">${esc(h.account)}${h.accountActive === true ? " · 启用" : h.accountActive === false ? " · 已停" : ""}</span>`
+              : `<span class="badge badge-neutral">默认路由</span>`;
+            const srcBadge = h.source === "scheduled" ? "定时" : h.source ? "手动" : "巡检";
+            return `
+              <div class="hist-mini-row" style="padding:8px 10px;">
+                <div class="hist-mini-left">
+                  <span class="badge ${ok ? "badge-success" : "badge-danger"}">${esc(ok ? "正常" : (h.status || "失败"))}</span>
+                  ${accBadge}
+                  <span class="badge badge-neutral">${esc(srcBadge)}</span>
+                  <span style="font-size:12px;">${esc(h.artworkTitle || (ok ? "动画生成成功" : (h.error || "执行失败")))}</span>
+                </div>
+                <div class="hist-mini-right mono">
+                  ${h.durationMs ? `<span>${esc(fmtDur(h.durationMs))}</span>` : ""}
+                  <span>${fmtTime(h.endedAt || h.startedAt)}</span>
+                  ${h.versionId ? `<button type="button" class="btn btn-secondary btn-xs" data-adm-play="${esc(h.versionId)}">播放该版</button>` : ""}
+                </div>
+              </div>
+            `;
+          }).join("")
+        : `<div class="muted-sm">暂无巡检历史记录</div>`;
+      return `${pills}<div class="hist-modal-scroll">${rows}</div>`;
+    };
+
+    const rebind = () => {
+      $("modal-body").querySelectorAll("[data-paf]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          filterKey = btn.dataset.paf || "__all__";
+          $("modal-body").innerHTML = buildHtml();
+          rebind();
+        });
+      });
+      $("modal-body").querySelectorAll("[data-adm-play]").forEach((btn) => {
+        btn.addEventListener("click", () => openAdminPelicanPreviewModal(p, btn.dataset.admPlay));
+      });
+    };
+
+    showModal({
+      title: `鹈鹕巡检历史：${p.model?.id || ""}（共 ${p.totalHistory || history.length} 次 · ${p.versionCount || 0} 个存档）`,
+      html: buildHtml(),
+      wide: true,
+      actions: [
+        ...(p.hasArtwork ? [{ label: "预览最新动画", cls: "btn-secondary", onClick: () => setTimeout(() => openAdminPelicanPreviewModal(p), 0) }] : []),
+        { label: "关闭", cls: "btn-primary", onClick: () => {} },
+      ],
     });
     rebind();
   }
@@ -399,6 +557,7 @@
     // Fill monitor & hub form from overview config
     const mon = c.monitor || {};
     const sched = mon.schedule || {};
+    const pelSched = mon.pelicanSchedule || {};
     if ($("mon-enabled")) {
       $("mon-enabled").checked = mon.enabled !== false;
       $("mon-admin-emails").value = (mon.adminEmails || []).join("\n");
@@ -418,6 +577,17 @@
       $("mon-sched-per-account").checked = Boolean(sched.perAccount);
       state.selectedSchedModels = new Set(sched.models || []);
       $("mon-sched-models").value = [...state.selectedSchedModels].join("\n");
+
+      if ($("mon-pel-sched-enabled")) {
+        $("mon-pel-sched-enabled").checked = Boolean(pelSched.enabled);
+        $("mon-pel-sched-hours").value = String(pelSched.intervalHours || 6);
+        $("mon-pel-sched-api").value = pelSched.api || "auto";
+        $("mon-pel-sched-concurrency").value = String(pelSched.concurrency || 1);
+        $("mon-pel-sched-timeout").value = String(pelSched.timeoutSeconds || 300);
+        $("mon-pel-sched-per-account").checked = pelSched.perAccount !== false;
+        state.selectedPelicanModels = new Set(pelSched.models || []);
+        $("mon-pel-sched-models").value = [...state.selectedPelicanModels].join("\n");
+      }
     }
   }
 
@@ -1131,6 +1301,33 @@
     }
   }
 
+  function renderPelicanModelChips() {
+    const wrap = $("mon-pel-model-chips");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    const models = (state.monitor?.pelicanCatalogModels?.length
+      ? state.monitor.pelicanCatalogModels
+      : state.monitor?.fingerprintService?.models) || [];
+    if (!models.length) {
+      wrap.innerHTML = `<span class="muted-xs">暂无可选网关模型，可在下方文本框手动输入模型 ID。</span>`;
+      return;
+    }
+    for (const m of models) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      const on = state.selectedPelicanModels.has(m.id);
+      chip.className = `chip${on ? " active" : ""}`;
+      chip.textContent = m.id;
+      chip.addEventListener("click", () => {
+        if (state.selectedPelicanModels.has(m.id)) state.selectedPelicanModels.delete(m.id);
+        else state.selectedPelicanModels.add(m.id);
+        $("mon-pel-sched-models").value = [...state.selectedPelicanModels].join("\n");
+        renderPelicanModelChips();
+      });
+      wrap.appendChild(chip);
+    }
+  }
+
   function fpVerdictBadge(v) {
     if (v === "match") return `<span class="badge badge-success">正常 (match)</span>`;
     if (v === "suspect") return `<span class="badge badge-danger">疑似降级 (suspect)</span>`;
@@ -1153,12 +1350,17 @@
       ? `下次运行：${fmtTime(rt.nextRunAt)}`
       : (rt.lastRunAt ? `上次运行：${fmtTime(rt.lastRunAt)}` : "可点击右侧立即执行一次");
 
+    const pelRt = d.pelicanScheduleRuntime || {};
     const pelBad = Number(d.pelicanFailedCount || 0);
     $("mon-kpi-pelican").textContent = pelBad > 0 ? `${pelBad} 个异常` : `${pelList.length} 个正常`;
     $("mon-kpi-pelican").style.color = pelBad > 0 ? "var(--warning)" : "var(--success)";
-    $("mon-kpi-pelican-sub").textContent = pelList[0]?.schedule?.enabled
-      ? `定时巡检已开 · 下次 ${fmtTime(pelList[0].schedule.nextRunAt)}`
-      : "读取 Pelican Lab 存档状态";
+    $("mon-kpi-pelican-sub").textContent = pelRt.running
+      ? `内置巡检执行中 (${pelRt.currentBatch?.completed || 0}/${pelRt.currentBatch?.total || 0})`
+      : pelRt.enabled
+        ? `内置按账号定时已开 · 下次 ${fmtTime(pelRt.nextRunAt)}`
+        : pelList[0]?.schedule?.enabled
+          ? `外部 Pelican Lab 定时 · 下次 ${fmtTime(pelList[0].schedule.nextRunAt)}`
+          : "未开启定时巡检";
 
     const adminCnt = (state.overview?.config?.monitor?.adminEmails || []).length;
     $("mon-kpi-subs").textContent = `${adminCnt} 管 · ${d.enabledSubscribers || 0} 成员`;
@@ -1175,7 +1377,30 @@
       rt.lastError ? `最近错误：${rt.lastError}` : "",
     ].filter(Boolean).join(" · ");
 
+    const pelBadge = $("mon-pel-svc-badge");
+    if (pelBadge) {
+      if (pelRt.running) {
+        pelBadge.textContent = `执行中 (${(pelRt.currentBatch?.completed || 0) + (pelRt.currentBatch?.failed || 0)}/${pelRt.currentBatch?.total || 0})`;
+        pelBadge.className = "badge badge-warning";
+      } else if (pelRt.enabled) {
+        pelBadge.textContent = pelRt.perAccount ? "内置按账号已开启" : "内置定时已开启";
+        pelBadge.className = "badge badge-success";
+      } else {
+        pelBadge.textContent = "未开启";
+        pelBadge.className = "badge badge-neutral";
+      }
+    }
+    if ($("mon-pel-runtime-hint")) {
+      $("mon-pel-runtime-hint").textContent = [
+        `上次运行：${fmtTime(pelRt.lastRunAt)}`,
+        pelRt.enabled && pelRt.nextRunAt ? `下次：${fmtTime(pelRt.nextRunAt)}` : "",
+        pelRt.lastBatchId ? `批次 ${pelRt.lastBatchId}` : "",
+        pelRt.lastError ? `最近异常：${pelRt.lastError}` : "",
+      ].filter(Boolean).join(" · ");
+    }
+
     renderSchedModelChips();
+    renderPelicanModelChips();
 
     // Fingerprint health table (with 12-run trend strip and full history modal)
     const fpBody = $("mon-fp-tbody");
@@ -1191,11 +1416,11 @@
           ? `<span class="mono">${esc(latest.expected || "—")} → <strong>${esc(latest.prediction)}</strong>${esc(prob)}</span>`
           : `<span class="muted-xs">${esc(latest.error || "—")}</span>`;
         const accHtml = (f.activeAccounts || []).length
-          ? f.activeAccounts.map((a) => `<span class="badge ${a.verdict === "suspect" ? "badge-danger" : "badge-neutral"}">${esc(a.account || "默认")}</span>`).join(" ")
+          ? f.activeAccounts.map((a) => `<span class="badge ${a.verdict === "suspect" ? "badge-danger" : a.verdict === "match" ? "badge-success" : "badge-neutral"}">${esc(a.account || "默认")}</span>`).join(" ")
           : `<span class="muted-xs">${esc(latest.account || "默认路由")}</span>`;
         const dots = (f.history || []).slice(0, 12).reverse().map((r) => {
           const cls = r.verdict === "match" ? "match" : r.verdict === "suspect" ? "suspect" : r.verdict === "error" ? "error" : "uncertain";
-          return `<span class="hist-dot ${cls}" style="height:12px;width:8px;cursor:default;" title="${esc(`${fmtTime(Date.parse(r.checkedAt || "") || 0)} · ${r.verdict} · ${r.prediction || r.error || "—"}`)}"></span>`;
+          return `<span class="hist-dot ${cls}" style="height:12px;width:8px;cursor:default;" title="${esc(`${fmtTime(Date.parse(r.checkedAt || "") || 0)} · ${r.verdict} · ${r.prediction || r.error || "—"}${r.account ? ` · ${r.account}` : ""}`)}"></span>`;
         }).join("");
         tr.innerHTML = `
           <td class="mono"><strong>${esc(f.model)}</strong></td>
@@ -1210,6 +1435,45 @@
         `;
         tr.querySelector("[data-fp-detail]")?.addEventListener("click", () => openAdminFpHistoryModal(f));
         fpBody.appendChild(tr);
+      }
+    }
+
+    // Pelican per-account health table
+    const pelBody = $("mon-pel-tbody");
+    if (pelBody) {
+      if (!pelList.length) {
+        pelBody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">暂无鹈鹕巡检记录</td></tr>`;
+      } else {
+        pelBody.innerHTML = "";
+        for (const p of pelList) {
+          const tr = document.createElement("tr");
+          const ok = p.status === "completed";
+          const pelActives = Array.isArray(p.activeAccounts) ? p.activeAccounts : [];
+          const pelAccHtml = pelActives.length
+            ? pelActives.map((a) => `<span class="badge ${a.status === "completed" ? "badge-success" : "badge-danger"}" title="${esc(a.error || a.artworkTitle || "")}">${esc(a.account || "默认")}</span>`).join(" ")
+            : `<span class="muted-xs">默认路由（无单账号记录）</span>`;
+          const dots = (p.history || []).slice(0, 12).reverse().map((r) => {
+            const hOk = r.status === "completed";
+            return `<span class="hist-dot ${hOk ? "completed" : "failed"}" style="height:12px;width:8px;cursor:default;" title="${esc(`${fmtTime(r.endedAt || r.startedAt)} · ${hOk ? "正常" : (r.status || "失败")}${r.account ? ` · ${r.account}` : ""}`)}"></span>`;
+          }).join("");
+          tr.innerHTML = `
+            <td class="mono"><strong>${esc(p.model?.id || "")}</strong></td>
+            <td><span class="badge ${ok ? "badge-success" : "badge-danger"}">${esc(ok ? "正常" : (p.status || "异常"))}</span></td>
+            <td>${pelAccHtml}</td>
+            <td class="muted-xs" style="max-width:220px;white-space:normal;">${esc(p.error || p.artworkTitle || "—")}</td>
+            <td>
+              <div class="hist-strip" style="margin:0 0 4px;">${dots}</div>
+              <div class="mono muted-xs">${fmtTime(p.checkedAt)}</div>
+            </td>
+            <td style="white-space:nowrap;">
+              ${p.hasArtwork ? `<button type="button" class="btn btn-ghost btn-xs" data-pel-preview="1">预览</button>` : ""}
+              <button type="button" class="btn btn-secondary btn-xs" data-pel-detail="1">历史 (${p.totalHistory || (p.history || []).length})</button>
+            </td>
+          `;
+          tr.querySelector("[data-pel-preview]")?.addEventListener("click", () => openAdminPelicanPreviewModal(p));
+          tr.querySelector("[data-pel-detail]")?.addEventListener("click", () => openAdminPelicanHistoryModal(p));
+          pelBody.appendChild(tr);
+        }
       }
     }
 
@@ -1243,15 +1507,24 @@
     if (!logs.length) {
       logsBody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">暂无告警或定时巡检记录</td></tr>`;
     } else {
-      logsBody.innerHTML = logs.map((l) => `
+      logsBody.innerHTML = logs.map((l) => {
+        const evCls = l.event_type === "degraded"
+          ? "badge-danger"
+          : l.event_type === "recovered"
+            ? "badge-success"
+            : l.event_type === "partial_recovered"
+              ? "badge-warning"
+              : "badge-neutral";
+        return `
         <tr>
           <td class="mono muted-xs">${fmtTime(l.created_at)}</td>
-          <td><span class="badge ${l.event_type === "degraded" ? "badge-danger" : l.event_type === "recovered" ? "badge-success" : "badge-neutral"}">${esc(l.source)}:${esc(l.event_type)}</span></td>
-          <td class="mono muted-xs">${esc(l.model_id || "—")}</td>
+          <td><span class="badge ${evCls}" title="${esc(l.detail || "")}">${esc(l.source)}:${esc(l.event_type)}</span></td>
+          <td class="mono muted-xs">${esc(l.model_id || "—")}${l.account_label ? `<div class="muted-xs">${esc(l.account_label)}</div>` : ""}</td>
           <td class="mono muted-xs">${esc(l.recipient || l.recipient_role || "—")}</td>
           <td>${l.ok ? `<span class="badge badge-success">成功</span>` : `<span class="badge badge-danger" title="${esc(l.detail)}">失败</span>`}</td>
         </tr>
-      `).join("");
+      `;
+      }).join("");
     }
   }
 
@@ -1583,10 +1856,13 @@
       state.selectedSchedModels = new Set(parseLines($("mon-sched-models").value));
       renderSchedModelChips();
     });
+    $("mon-pel-sched-models")?.addEventListener("input", () => {
+      state.selectedPelicanModels = new Set(parseLines($("mon-pel-sched-models").value));
+      renderPelicanModelChips();
+    });
 
-    $("btn-save-monitor")?.addEventListener("click", async () => {
-      const msg = $("mon-save-msg");
-      msg.textContent = "保存中…";
+    const saveMonitorConfig = async (msgEl) => {
+      if (msgEl) msgEl.textContent = "保存中…";
       try {
         await api("POST", "api/config", {
           hub: {
@@ -1610,13 +1886,51 @@
               api: $("mon-sched-api").value,
               deadlineSeconds: Number($("mon-sched-deadline").value || 180),
             },
+            pelicanSchedule: {
+              enabled: $("mon-pel-sched-enabled").checked,
+              intervalHours: Number($("mon-pel-sched-hours").value || 6),
+              models: parseLines($("mon-pel-sched-models").value),
+              perAccount: $("mon-pel-sched-per-account").checked,
+              concurrency: Number($("mon-pel-sched-concurrency").value || 1),
+              timeoutSeconds: Number($("mon-pel-sched-timeout").value || 300),
+              api: $("mon-pel-sched-api").value,
+            },
           },
         });
-        msg.textContent = "监控与定时配置已保存";
+        if (msgEl) msgEl.textContent = "监控与定时配置已保存";
         showToast("监控与告警配置已保存");
         await Promise.all([loadOverview(), loadMonitorStatus()]);
       } catch (err) {
-        msg.textContent = `保存失败：${err.message}`;
+        if (msgEl) msgEl.textContent = `保存失败：${err.message}`;
+        showToast(err.message);
+      }
+    };
+
+    $("btn-save-monitor")?.addEventListener("click", () => saveMonitorConfig($("mon-save-msg")));
+    $("btn-save-pel-monitor")?.addEventListener("click", () => saveMonitorConfig($("mon-pel-save-msg")));
+
+    $("btn-run-pel-now")?.addEventListener("click", async () => {
+      const models = parseLines($("mon-pel-sched-models").value);
+      if (!models.length) {
+        showToast("请先勾选或填写至少一个鹈鹕目标模型");
+        return;
+      }
+      const perAccount = $("mon-pel-sched-per-account").checked;
+      const ok = await confirmModal(
+        "立即执行鹈鹕按账号巡检",
+        `将向本机 Magpie 网关提交 ${models.length} 个模型${perAccount ? "（按每个活跃账号分别钉住执行）" : ""}的鹈鹕动画生成任务，会消耗对应账号一定输出配额。确认继续？`,
+        "立即执行",
+      );
+      if (!ok) return;
+      const msg = $("mon-pel-save-msg");
+      msg.textContent = "正在启动后台巡检批次…";
+      try {
+        const r = await api("POST", "api/monitor/pelican/run", { models, perAccount });
+        msg.textContent = `已启动批次 ${r.batchId}（共 ${r.targets?.length || 0} 个目标，后台执行中）`;
+        showToast("已触发鹈鹕按账号巡检，完成后自动更新存档并判告警");
+        await loadMonitorStatus();
+      } catch (err) {
+        msg.textContent = `启动失败：${err.message}`;
         showToast(err.message);
       }
     });

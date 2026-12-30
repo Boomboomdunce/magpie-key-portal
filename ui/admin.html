@@ -668,7 +668,7 @@
           <div class="field">
             <label for="mon-admin-emails">管理员全量告警邮箱（每行一个，含活跃账号明细）</label>
             <textarea id="mon-admin-emails" placeholder="admin@company.com"></textarea>
-            <div class="hint">管理员邮件包含具体涉及的上游活跃账号名与预测模型；员工自助订阅邮件严格按其 Key 权限过滤且不暴露上游账号。</div>
+            <div class="hint">多启用账号时自动区分「部分账号异常 (1/2)」与「全部账号异常 (2/2)」；管理员邮件展示真实账号明细表，员工邮件按其 Key 权限展示脱敏比例与状态（不暴露真实上游账号）。</div>
           </div>
 
           <div class="field-row">
@@ -780,16 +780,79 @@
         </div>
       </div>
 
+      <!-- Built-in Per-Account Scheduled Pelican Runner -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">定时按账号鹈鹕动画巡检（内置）</h2>
+            <p class="card-desc">由本插件直接通过本机网关 + <code>X-Magpie-Account</code> 按每个启用账号分别生成鹈鹕骑车动画并存档；开启后建议关闭旧版 Pelican Lab 插件的独立定时，避免重复消耗额度。</p>
+          </div>
+          <span class="badge badge-neutral" id="mon-pel-svc-badge">未开启</span>
+        </div>
+
+        <label class="check-row">
+          <input type="checkbox" id="mon-pel-sched-enabled">
+          <span><strong>开启内置定时按账号跑鹈鹕</strong>（按启用账号分别生成完整 HTML/SVG，消耗输出配额随账号数线性增加）</span>
+        </label>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="mon-pel-sched-hours">巡检周期（小时，1–168）</label>
+            <input type="number" id="mon-pel-sched-hours" min="1" max="168" value="6">
+          </div>
+          <div class="field">
+            <label for="mon-pel-sched-api">调用协议</label>
+            <select id="mon-pel-sched-api">
+              <option value="auto">自动匹配（Codex/OpenAI 走 Responses，其余 Chat）</option>
+              <option value="responses">OpenAI Responses</option>
+              <option value="chat_completions">Chat Completions</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="mon-pel-sched-concurrency">并发数（1–4，建议 1）</label>
+            <input type="number" id="mon-pel-sched-concurrency" min="1" max="4" value="1">
+          </div>
+          <div class="field">
+            <label for="mon-pel-sched-timeout">单目标超时（秒，60–900）</label>
+            <input type="number" id="mon-pel-sched-timeout" min="60" max="900" value="300">
+          </div>
+        </div>
+
+        <label class="check-row">
+          <input type="checkbox" id="mon-pel-sched-per-account" checked>
+          <span>按该供应商每个活跃账号分别生成与存档（通过 <code>X-Magpie-Account</code> 钉住账号，单批最多 24 个目标）</span>
+        </label>
+
+        <div class="field" style="margin-top:10px;">
+          <label>点击勾选定时鹈鹕巡检的目标模型</label>
+          <div id="mon-pel-model-chips" class="chip-grid" style="max-height:110px;overflow-y:auto;"></div>
+        </div>
+
+        <div class="field">
+          <label for="mon-pel-sched-models">鹈鹕目标模型列表（每行一个，最多 24 个）</label>
+          <textarea id="mon-pel-sched-models" placeholder="codex/gpt-5.4"></textarea>
+          <div class="hint" id="mon-pel-runtime-hint">上次运行：—</div>
+        </div>
+
+        <div class="actions-bar">
+          <button type="button" class="btn btn-primary" id="btn-save-pel-monitor">保存全部监控与定时配置</button>
+          <button type="button" class="btn btn-secondary" id="btn-run-pel-now">立即按账号执行一次鹈鹕巡检</button>
+          <span class="muted-sm" id="mon-pel-save-msg"></span>
+        </div>
+      </div>
+
       <!-- Live Fingerprint & Pelican Health -->
       <div class="card">
         <div class="card-head">
           <div>
             <h2 class="card-title">当前模型健康状态（活跃账号口径）</h2>
-            <p class="card-desc">仅采信当前启用账号的最新指纹结果；停用或暂停账号的历史结果不会误报降级。</p>
+            <p class="card-desc">仅采信当前启用账号的最新结果；停用或暂停账号的历史记录不会误报降级。</p>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-monitor">刷新监控状态</button>
         </div>
-        <div class="table-wrap">
+
+        <h3 style="margin:0 0 8px;font-size:13.5px;">模型指纹检测（Fingerprint）</h3>
+        <div class="table-wrap" style="margin-bottom:18px;">
           <table>
             <thead>
               <tr>
@@ -803,6 +866,25 @@
             </thead>
             <tbody id="mon-fp-tbody">
               <tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 style="margin:0 0 8px;font-size:13.5px;">鹈鹕骑车动画巡检（按活跃账号）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>模型</th>
+                <th>鹈鹕状态</th>
+                <th>活跃账号状态</th>
+                <th>最新作品 / 异常</th>
+                <th>近 12 次趋势 / 检测时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="mon-pel-tbody">
+              <tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">暂无鹈鹕巡检记录</td></tr>
             </tbody>
           </table>
         </div>

@@ -567,6 +567,7 @@
       $("mon-cooldown-min").value = String(mon.alertCooldownMin || 120);
       $("mon-allow-member-sub").checked = mon.allowMemberSubscribe !== false;
       $("mon-notify-recovery").checked = mon.notifyOnRecovery !== false;
+      $("mon-notify-switch").checked = mon.notifyOnSwitch !== false;
       $("mon-pelican-alerts").checked = mon.pelicanAlertsEnabled !== false;
       $("mon-notify-error").checked = Boolean(mon.notifyOnError);
       $("hub-redact-accounts").checked = Boolean(c.hub?.redactAccounts);
@@ -1349,7 +1350,7 @@
     $("mon-kpi-sched").textContent = rt.enabled ? "已开启" : "未开启";
     $("mon-kpi-sched").style.color = rt.enabled ? "var(--accent)" : "var(--muted)";
     $("mon-kpi-sched-sub").textContent = rt.enabled
-      ? `下次运行：${fmtTime(rt.nextRunAt)}`
+      ? (rt.providersOff ? "目标供应商已关闭，重新启用后自动运行" : `下次运行：${fmtTime(rt.nextRunAt)}`)
       : (rt.lastRunAt ? `上次运行：${fmtTime(rt.lastRunAt)}` : "可点击右侧立即执行一次");
 
     const pelRt = d.pelicanScheduleRuntime || {};
@@ -1359,7 +1360,7 @@
     $("mon-kpi-pelican-sub").textContent = pelRt.running
       ? `内置巡检执行中 (${pelRt.currentBatch?.completed || 0}/${pelRt.currentBatch?.total || 0})`
       : pelRt.enabled
-        ? `内置按账号定时已开 · 下次 ${fmtTime(pelRt.nextRunAt)}`
+        ? (pelRt.providersOff ? "目标供应商已关闭，重新启用后自动运行" : `内置按账号定时已开 · 下次 ${fmtTime(pelRt.nextRunAt)}`)
         : pelList[0]?.schedule?.enabled
           ? `外部 Pelican Lab 定时 · 下次 ${fmtTime(pelList[0].schedule.nextRunAt)}`
           : "未开启定时巡检";
@@ -1395,7 +1396,7 @@
     if ($("mon-pel-runtime-hint")) {
       $("mon-pel-runtime-hint").textContent = [
         `上次运行：${fmtTime(pelRt.lastRunAt)}`,
-        pelRt.enabled && pelRt.nextRunAt ? `下次：${fmtTime(pelRt.nextRunAt)}` : "",
+        pelRt.enabled && pelRt.nextRunAt && !pelRt.providersOff ? `下次：${fmtTime(pelRt.nextRunAt)}` : "",
         pelRt.lastBatchId ? `批次 ${pelRt.lastBatchId}` : "",
         pelRt.lastError ? `最近异常：${pelRt.lastError}` : "",
       ].filter(Boolean).join(" · ");
@@ -1491,6 +1492,7 @@
           s.notifyFingerprint ? "指纹" : "",
           s.notifyPelican ? "鹈鹕" : "",
           s.notifyRecovery ? "恢复" : "",
+          s.notifySwitch ? "启停" : "",
         ].filter(Boolean).join(" / ") || "—";
         return `
           <tr>
@@ -1512,9 +1514,9 @@
       logsBody.innerHTML = logs.map((l) => {
         const evCls = l.event_type === "degraded"
           ? "badge-danger"
-          : l.event_type === "recovered"
+          : l.event_type === "recovered" || l.event_type === "resumed"
             ? "badge-success"
-            : l.event_type === "partial_recovered"
+            : l.event_type === "partial_recovered" || l.event_type === "stopped"
               ? "badge-warning"
               : "badge-neutral";
         return `
@@ -1882,6 +1884,7 @@
             alertCooldownMin: Number($("mon-cooldown-min").value || 120),
             allowMemberSubscribe: $("mon-allow-member-sub").checked,
             notifyOnRecovery: $("mon-notify-recovery").checked,
+            notifyOnSwitch: $("mon-notify-switch").checked,
             pelicanAlertsEnabled: $("mon-pelican-alerts").checked,
             notifyOnError: $("mon-notify-error").checked,
             fingerprintUrl: $("mon-fp-url").value.trim(),

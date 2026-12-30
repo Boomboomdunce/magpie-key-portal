@@ -915,6 +915,7 @@
     $("sub-notify-fp").checked = sub.notifyFingerprint !== false;
     $("sub-notify-pelican").checked = Boolean(sub.notifyPelican);
     $("sub-notify-recovery").checked = sub.notifyRecovery !== false;
+    $("sub-notify-switch").checked = sub.notifySwitch !== false;
 
     const custom = Array.isArray(sub.models) && sub.models.length > 0;
     $("sub-scope-all").checked = !custom;
@@ -1419,6 +1420,7 @@
           notifyFingerprint: $("sub-notify-fp").checked,
           notifyPelican: $("sub-notify-pelican").checked,
           notifyRecovery: $("sub-notify-recovery").checked,
+          notifySwitch: $("sub-notify-switch").checked,
         });
         state.subscription = sub;
         renderMemberSubscription(sub);

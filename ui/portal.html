@@ -279,7 +279,7 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">模型降级邮件订阅</h2>
-                  <p class="card-desc">当您有权使用的模型出现指纹疑似降级（<code>suspect</code>）或定时测试异常时，自动发送提醒到您的已验证邮箱。</p>
+                  <p class="card-desc">当您有权使用的模型出现指纹疑似降级（<code>suspect</code>）或定时测试异常时，自动发送提醒到您的已验证邮箱；管理员因此停用或恢复供应商、账号时也会通知您。</p>
                 </div>
                 <span class="badge badge-neutral" id="sub-status-badge">未订阅</span>
               </div>
@@ -308,6 +308,10 @@
                 <label class="check-row">
                   <input type="checkbox" id="sub-notify-recovery" checked>
                   <span>全部可用启用账号恢复正常时发送恢复通知</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="sub-notify-switch" checked>
+                  <span>管理员停用或重新启用相关供应商、账号时发送邮件（说明哪些模型暂不可用、是否已恢复）</span>
                 </label>
 
                 <div class="field" style="margin-top:12px;">

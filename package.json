@@ -1,6 +1,6 @@
 {
   "name": "magpie-key-portal",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Magpie Team Manager plugin: self-service gateway keys (Email OTP & Feishu/Lark OAuth), built-in model/quota/health overview, multi-account degradation email alerts, scheduled fingerprint checks, and built-in per-account Pelican benchmarks.",
   "type": "module",
   "main": "./index.mjs",
